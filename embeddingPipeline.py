@@ -114,40 +114,13 @@ def _get_capture_key(image_uid, model, serial, timestamp):
 
     return uuid.uuid5(uuid.NAMESPACE_URL, key)
 
-def _load_embedding_lookup(npz_path):
-
-    #TODO: Fix with new capture key with parent
-
-    if not npz_path or not os.path.isfile(npz_path):
-        print(f"Embeddings file not found: {npz_path}. Skipping embedding import.")
-        return {}
-
-    data = np.load(npz_path, allow_pickle=True)
-
-    capture_keys = data["capture_keys"]
-    vectors = data["vectors"]
-
-    lookup = {}
-
-    for i, capture_key in enumerate(capture_keys):
-        capture_key = str(capture_key)
-
-        if not capture_key:
-            continue
-
-        lookup[capture_key] = np.asarray(vectors[i], dtype=np.float32)
-
-    return lookup
-
-def store_scan(source, vecs_file=VECS_FILE, database_url=DATABASE_URL):
+def store_scan(source, database_url=DATABASE_URL):
 
     #TODO: handle the case of repeated scan by getting paths from db and populating a dictionary to avoid reprocessing them
     #TODO: handle parent_capture_key
 
     if not database_url:
         raise ValueError("Provide --database-url or set DATABASE_URL")
-
-    embedding_lookup = _load_embedding_lookup(vecs_file)
 
     sql = """
         INSERT INTO files (
@@ -166,14 +139,12 @@ def store_scan(source, vecs_file=VECS_FILE, database_url=DATABASE_URL):
             document_id,
             instance_id,
             capture_key,
-            tracking,
-            embedding,
-            contrastive_embedding
+            tracking
         )
         VALUES (
             %s, %s, %s, %s, %s, %s,
             %s, %s, %s, %s, %s, %s, %s, %s,
-            %s, %s, %s, %s
+            %s, %s
         )
         ON CONFLICT (path) DO UPDATE SET
             drive_id = EXCLUDED.drive_id,
@@ -191,22 +162,16 @@ def store_scan(source, vecs_file=VECS_FILE, database_url=DATABASE_URL):
             instance_id = EXCLUDED.instance_id,
             capture_key = COALESCE(EXCLUDED.capture_key, files.capture_key),
             tracking = EXCLUDED.tracking,
-            embedding = COALESCE(EXCLUDED.embedding, files.embedding),
-            contrastive_embedding = COALESCE(EXCLUDED.contrastive_embedding, files.contrastive_embedding),
             status = 'present',
             last_seen = NOW()
     """
 
     batch = []
     inserted = 0
-    matched = 0
-    unmatched = 0
     skipped = 0
     batch_size = 1000
 
     with psycopg.connect(database_url) as conn:
-        register_vector(conn)
-
         with conn.cursor() as cur:
             with open(source, "r", encoding="utf-8", errors="replace") as f:
 
@@ -261,17 +226,6 @@ def store_scan(source, vecs_file=VECS_FILE, database_url=DATABASE_URL):
 
                     tracking = capture_key is not None
 
-                    # Match using capture_key
-                    embedding = embedding_lookup.get(capture_key)
-
-                    if embedding is not None:
-                        embedding = np.asarray(
-                            embedding, dtype=np.float32
-                        )
-                        matched += 1
-                    else:
-                        unmatched += 1
-
                     batch.append((
                         drive_id,
                         path,
@@ -289,8 +243,6 @@ def store_scan(source, vecs_file=VECS_FILE, database_url=DATABASE_URL):
                         instance_id,
                         capture_key,
                         tracking,
-                        embedding,
-                        embedding  # Store the same embedding in both columns for now
                     ))
 
                     if len(batch) >= batch_size:
@@ -300,9 +252,7 @@ def store_scan(source, vecs_file=VECS_FILE, database_url=DATABASE_URL):
                         batch.clear()
 
                         print(
-                            f"Stored: {inserted:,} | "
-                            f"Embedding matches: {matched:,} | "
-                            f"No match: {unmatched:,}",
+                            f"Stored: {inserted:,}",
                             flush=True
                         )
 
@@ -314,8 +264,6 @@ def store_scan(source, vecs_file=VECS_FILE, database_url=DATABASE_URL):
     print(
         f"\nScan storage complete."
         f"\nStored: {inserted:,}"
-        f"\nEmbedding matches: {matched:,}"
-        f"\nNo embedding match: {unmatched:,}"
         f"\nSkipped: {skipped:,}",
         flush=True,
     )
