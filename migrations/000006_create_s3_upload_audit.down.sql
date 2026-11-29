@@ -1,0 +1,1 @@
+DROP TABLE IF EXISTS s3_upload_audit CASCADE;

@@ -1,2 +1,2 @@
 ALTER TABLE files
-DROP COLUMN contrastive_embedding;
+DROP COLUMN IF EXISTS contrastive_embedding;

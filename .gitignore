@@ -20,6 +20,7 @@ manifest.prev.jsonl
 dropped.jsonl
 media_files.jsonl
 
+
 # Scan outputs
 scan_changes.jsonl
 scan_summary.json

@@ -15,144 +15,120 @@
 # # cap.release()
 # # cv2.destroyAllWindows()
 
-# import os
-# import numpy as np
-# import psycopg
-# from collections import Counter
+import json
+from pathlib import Path
+import psycopg
 
 
-# def check_embedding_matches(
-#     npz_path="embeddings.npz",
-#     database_url=os.getenv("DATABASE_URL")
-# ):
-#     if not database_url:
-#         raise ValueError("Set DATABASE_URL")
+def find_missing_jpegs(image_dir, output_file="missing_jpegs.jsonl"):
+    image_dir = Path(image_dir)
 
-#     # Read filename + size from NPZ IDs
-#     data = np.load(npz_path, allow_pickle=True)
+    jpeg_ids = {p.stem for p in image_dir.glob("*.jpg")}
 
-#     embedding_pairs = []
-#     invalid_ids = 0
+    sql = """
+        SELECT id, path, filename, size, capture_key, parent_capture_key
+        FROM files
+        WHERE capture_key IS NOT NULL
+           OR parent_capture_key IS NOT NULL
+    """
 
-#     for value in data["ids"]:
-#         parts = str(value).rsplit("__", 1)
+    missing = 0
+    checked = 0
 
-#         if len(parts) != 2:
-#             invalid_ids += 1
+    with psycopg.connect(
+        "postgres://postgres:skulblaka3011@localhost:5432/photo_search?sslmode=disable"
+    ) as conn:
+
+        with conn.cursor() as cur, open(output_file, "w", encoding="utf-8") as f:
+            cur.execute(sql)
+
+            for row in cur:
+                checked += 1
+
+                file_id, path, filename, size, capture_key, parent_capture_key = row
+
+                if parent_capture_key is not None:
+                    expected_name = f"{parent_capture_key}_{file_id}"
+                    record_type = "child"
+                else:
+                    expected_name = str(capture_key)
+                    record_type = "parent"
+
+                if expected_name not in jpeg_ids:
+                    f.write(json.dumps({
+                        "id": file_id,
+                        "path": path,
+                        "filename": filename,
+                        "size": size,
+                        "capture_key": str(capture_key) if capture_key else None,
+                        "parent_capture_key": str(parent_capture_key) if parent_capture_key else None,
+                        "record_type": record_type,
+                        "expected_jpeg": expected_name + ".jpg"
+                    }, default=str) + "\n")
+
+                    missing += 1
+
+    print(f"DB records checked: {checked}")
+    print(f"Records with JPEG: {checked - missing}")
+    print(f"Missing JPEGs: {missing}")
+    print(f"Output: {output_file}")
+
+
+# find_missing_jpegs(
+#     r"C:\Users\JAYANTA\Desktop\PythonCases\jpegs_v2"
+# )
+
+# import json
+
+# total = 0
+# error_count = 0
+
+# with open("extract_results.jsonl", encoding="utf-8") as f:
+#     for line in f:
+#         if not line.strip():
 #             continue
 
-#         filename, size = parts
+#         record = json.loads(line)
+#         total += 1
 
-#         try:
-#             embedding_pairs.append((filename, int(size)))
-#         except ValueError:
-#             invalid_ids += 1
+#         if record.get("errors"):
+#             error_count += 1
 
-#     # Read filename + size from DB
-#     with psycopg.connect(database_url) as conn:
-#         with conn.cursor() as cur:
-#             cur.execute("SELECT filename, size FROM files")
-#             db_pairs = cur.fetchall()
+# print("Total records:", total)
+# print("Records with errors:", error_count)
+# print("Records without errors:", total - error_count)
 
-#     embedding_set = set(embedding_pairs)
-#     db_set = set(db_pairs)
-
-#     matched = embedding_set & db_set
-#     missing_in_db = embedding_set - db_set
-#     missing_in_npz = db_set - embedding_set
-
-#     # Duplicate detection
-#     duplicate_db = {
-#         pair: count
-#         for pair, count in Counter(db_pairs).items()
-#         if count > 1
-#     }
-
-#     duplicate_npz = {
-#         pair: count
-#         for pair, count in Counter(embedding_pairs).items()
-#         if count > 1
-#     }
-
-#     print("\n=== Embedding / Database Diff ===")
-#     print(f"NPZ IDs:                  {len(data['ids']):,}")
-#     print(f"Invalid NPZ IDs:          {invalid_ids:,}")
-#     print(f"Unique NPZ pairs:         {len(embedding_set):,}")
-#     print(f"Database files:           {len(db_pairs):,}")
-#     print(f"Unique DB pairs:          {len(db_set):,}")
-#     print(f"Matched pairs:            {len(matched):,}")
-#     print(f"NPZ pairs missing in DB:  {len(missing_in_db):,}")
-#     print(f"DB pairs missing in NPZ:  {len(missing_in_npz):,}")
-#     print(f"Duplicate DB pairs:       {len(duplicate_db):,}")
-#     print(f"Duplicate NPZ pairs:      {len(duplicate_npz):,}")
-
-#     return {
-#         "matched": matched,
-#         "missing_in_db": missing_in_db,
-#         "missing_in_npz": missing_in_npz,
-#         "duplicate_db": duplicate_db,
-#         "duplicate_npz": duplicate_npz,
-#     }
-
-
-# result = check_embedding_matches()
-
-
+from pathlib import Path
 import numpy as np
 
-data = np.load("embeddingsv2.npz")
+shard_dir = Path("shards")
 
-print("Keys:", data.files)
+for shard in sorted(shard_dir.glob("shard_*.npz")):
+    if shard.name.endswith(".tmp.npz"):
+        continue
 
-for key in data.files:
-    print(f"{key}: shape={data[key].shape}, dtype={data[key].dtype}")
-    print(f"\n--- {key} ---")
-    print(data[key][:5])
+    with np.load(shard, allow_pickle=True) as data:
+        ids = data["ids"].copy()
+        capture_keys = data["capture_keys"].copy()
+        vectors = data["vectors"].copy()
 
+    # Convert None to empty string
+    capture_keys = np.asarray(
+        ["" if x is None else str(x) for x in capture_keys],
+        dtype=str
+    )
 
-# import numpy as np
-# import psycopg
+    tmp = shard.with_name(shard.stem + ".tmp.npz")
 
-# DATABASE_URL = "postgres://postgres:skulblaka3011@localhost:5432/photo_search?sslmode=disable"
-# NPZ_FILE = "embeddingsv2.npz"
+    np.savez(
+        tmp,
+        ids=ids,
+        capture_keys=capture_keys,
+        vectors=vectors
+    )
 
-# # Load existing NPZ
-# data = np.load(NPZ_FILE)
+    tmp.replace(shard)
 
-# ids = data["ids"]
-# vectors = data["vectors"]
+    print(f"Converted {shard.name}: {len(ids):,} records")
 
-# # Fetch capture keys for those IDs
-# with psycopg.connect(DATABASE_URL) as conn:
-#     with conn.cursor() as cur:
-#         cur.execute(
-#             """
-#             SELECT id, capture_key
-#             FROM files
-#             WHERE id = ANY(%s)
-#             """,
-#             (ids.tolist(),)
-#         )
-#         rows = dict(cur.fetchall())
-
-# # Preserve exact NPZ ordering
-# capture_keys = np.array(
-#     [rows.get(int(file_id)) or "" for file_id in ids],
-#     dtype=str
-# )
-
-# missing = capture_keys == ""
-# print("Missing capture keys:", missing.sum())
-
-# # Save updated NPZ
-# np.savez_compressed(
-#     NPZ_FILE,
-#     ids=ids,
-#     capture_keys=capture_keys,
-#     vectors=vectors
-# )
-
-# print("Updated:", NPZ_FILE)
-# print("IDs:", len(ids))
-# print("Capture keys:", len(capture_keys))
-# print("Missing:", sum(x is None for x in capture_keys))
+print("All shards converted.")

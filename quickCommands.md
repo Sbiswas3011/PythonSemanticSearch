@@ -66,4 +66,12 @@ migrate -path migrations -database "$DB" up
 
 migrate -path migrations -database "$DB" down 1
 
+DROP TABLE files_backup_20261129;
+
+CREATE TABLE files_backup_20261129
+(LIKE files INCLUDING ALL);
+
+INSERT INTO files_backup_20261129
+SELECT * FROM files;
+
 cloudflared tunnel --url http://localhost:5173

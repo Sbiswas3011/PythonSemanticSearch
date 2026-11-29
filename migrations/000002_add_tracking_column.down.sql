@@ -1,2 +1,2 @@
 ALTER TABLE files
-DROP COLUMN tracking;
+DROP COLUMN IF EXISTS tracking;
