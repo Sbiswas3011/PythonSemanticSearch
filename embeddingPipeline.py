@@ -22,6 +22,8 @@ from tqdm import tqdm
 from pgvector.psycopg import register_vector
 import rawpy
 from PIL import Image, ImageOps
+import pandas as pd
+from tabulate import tabulate
 
 import boto3
 from botocore.config import Config
@@ -455,8 +457,6 @@ class TooSmall(Exception):
 
 def _safe_name(value):
 
-    #TODO: check against safe path and clean
-
     value = str(value)
     cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", value).strip(" .")
 
@@ -538,7 +538,7 @@ def _load_plain(path):
 def _convert_one(candidate, out):
     path = candidate["src"]
 
-    output_name = _safe_name(candidate["output_id"]) + ".jpg"
+    output_name = _safe_name(candidate["id"]) + ".jpg"
     output_path = out / output_name
 
     errors = []
@@ -601,7 +601,7 @@ def _load_last_results(results):
             for line in log:
                 if line.strip():
                     result = json.loads(line)
-                    last[result["output_id"]] = result
+                    last[result["id"]] = result
 
     return last
 
@@ -686,112 +686,6 @@ def extract_images(database_url=DATABASE_URL,fresh_start=FRESH_START,out=OUT,res
 
     print("This run:", counts or "nothing to do")
     print("Overall:", totals, "->", results)
-
-
-# AUDIT BLOCK
-def audit_extraction(database_url=DATABASE_URL,fetch=FETCH,out=OUT,results=RESULTS,batch_size=1000):
-
-    out = Path(out)
-    results = Path(results)
-
-    if fetch == "unembedded":
-        manifest = _fetch_unembedded_candidates(database_url)
-    elif fetch == "all":
-        manifest = _fetch_all_candidates(database_url)
-    else:
-        raise ValueError(fetch)
-
-    last = _load_last_results(results)
-
-    missing = 0
-    status_counts = {}
-
-    sql = """
-        INSERT INTO extraction_audit (
-            file_id,
-            expected_jpeg,
-            extraction_status,
-            extraction_errors,
-            capture_key_status,
-            audited_at
-        )
-        VALUES (%s, %s, %s, %s, %s, NOW())
-        ON CONFLICT (file_id)
-        DO UPDATE SET
-            expected_jpeg = EXCLUDED.expected_jpeg,
-            extraction_status = EXCLUDED.extraction_status,
-            extraction_errors = EXCLUDED.extraction_errors,
-            capture_key_status = EXCLUDED.capture_key_status,
-            audited_at = NOW()
-    """
-
-    with psycopg.connect(database_url) as conn:
-        with conn.cursor() as cur:
-            batch = []
-
-            for candidate in manifest:
-                output_id = candidate["output_id"]
-                jpg = out / f"{output_id}.jpg"
-
-                if jpg.is_file():
-                    continue
-
-                entry = last.get(output_id)
-                extraction_status = (
-                    entry.get("status") if entry else "no_log"
-                )
-
-                capture_key = _get_capture_key(
-                    candidate["image_uid"],
-                    candidate["model"],
-                    candidate["serial"],
-                    candidate["subsec_datetime_original"]
-                )
-
-                key_status = (
-                    "capture_key_formable"
-                    if capture_key is not None
-                    else "capture_key_unformable"
-                )
-
-                status_counts[extraction_status] = (
-                    status_counts.get(extraction_status, 0) + 1
-                )
-                status_counts[key_status] = (
-                    status_counts.get(key_status, 0) + 1
-                )
-
-                batch.append((
-                    candidate["id"],
-                    str(jpg),
-                    extraction_status,
-                    json.dumps(
-                        entry.get("errors", []) if entry else [],
-                        ensure_ascii=False
-                    ),
-                    key_status
-                ))
-
-                missing += 1
-
-                if len(batch) >= batch_size:
-                    cur.executemany(sql, batch)
-                    batch.clear()
-                    print(f"Audited {missing:,}", flush=True)
-
-            if batch:
-                cur.executemany(sql, batch)
-
-    print(f"\nTotal candidates: {len(manifest):,}")
-    print(f"Missing JPEGs: {missing:,}")
-    print("\nStatus breakdown:")
-
-    for status, count in sorted(status_counts.items()):
-        print(f"  {status}: {count:,}")
-
-    print("\nAudit results saved to extraction_audit.")
-
-    return missing
 
 
 # EMBEDDING BLOCK
@@ -1227,65 +1121,112 @@ def generate_embeddings(model_dir=MODEL_DIR,jpeg_dir=JPEG_DIR,database_url=DATAB
 # SEARCH BLOCK
 def _hits_from_file(q, vecs_file, top_k):
     data = np.load(vecs_file, allow_pickle=False)
-    ids, capture_keys, vecs = data["ids"], data["capture_keys"], data["vectors"]
-    scores = (vecs @ q) / (np.linalg.norm(vecs, axis=1) * np.linalg.norm(q))
-    order = scores.argsort()[::-1][:top_k]
-    return [(ids[i].item(), float(scores[i])) for i in order]
+    ids = data["ids"]
+    capture_keys = data["capture_keys"]
+    vecs = data["vectors"]
+
+    scores = (vecs @ q) / (
+        np.linalg.norm(vecs, axis=1) * np.linalg.norm(q)
+    )
+
+    order = scores.argsort()[::-1]
+    seen = set()
+    hits = []
+
+    for i in order:
+        file_id = ids[i].item()
+        capture_key = capture_keys[i].item()
+
+        key = capture_key if capture_key else file_id
+
+        if key in seen:
+            continue
+
+        seen.add(key)
+        hits.append((file_id, float(scores[i])))
+
+        if len(hits) == top_k:
+            break
+
+    return hits
 
 def _hits_from_db(q, database_url, top_k):
     sql = """
-        SELECT id, capture_key::text, path, 1 - (embedding <=> %s) AS score
+        SELECT id, capture_key::text, path,
+               1 - (embedding <=> %s) AS score
         FROM files
         WHERE embedding IS NOT NULL
         ORDER BY embedding <=> %s
         LIMIT %s
     """
+
     with psycopg.connect(database_url) as conn:
         register_vector(conn)
-        # over-fetch: siblings share one embedding, so they come back as ties
-        rows = conn.execute(sql, (q, q, top_k * 10)).fetchall()
+        rows = conn.execute(sql, (q, q, top_k * 20)).fetchall()
 
-    seen, hits = set(), []
+    seen = set()
+    hits = []
+
     for file_id, capture_key, path, score in rows:
-        key = capture_key or file_id
+        key = capture_key if capture_key is not None else file_id
+
         if key in seen:
             continue
+
         seen.add(key)
         hits.append((file_id, float(score), capture_key, path))
+
         if len(hits) == top_k:
             break
+
     return hits
 
 def _lookup(database_url, ids):
-    """files.id -> (capture_key, path)"""
+
+    if not ids:
+        return {}
+
     with psycopg.connect(database_url) as conn:
         rows = conn.execute(
-            "SELECT id, capture_key::text, path FROM files WHERE id = ANY(%s)",
+            """
+            SELECT id, capture_key::text, path
+            FROM files
+            WHERE id = ANY(%s)
+            """,
             (list(ids),),
         ).fetchall()
+
     return {r[0]: (r[1], r[2]) for r in rows}
 
-def test_search(model_dir=MODEL_DIR, jpeg_dir=JPEG_DIR, vecs_file=VECS_FILE, database_url=DATABASE_URL, query=QUERY, mode="both", top_k=5):
+def test_search(model_dir=MODEL_DIR,jpeg_dir=JPEG_DIR,vecs_file=VECS_FILE,database_url=DATABASE_URL,query=QUERY,mode="both",top_k=5):
+
     """mode: 'db', 'file', or 'both' (compares the two)."""
+
     if mode not in ("db", "file", "both"):
         raise ValueError("mode must be 'db', 'file' or 'both'")
+
     if not database_url:
         raise ValueError("Provide --database-url or set DATABASE_URL")
 
     jpeg_dir = Path(jpeg_dir)
+
     if mode in ("file", "both") and not Path(vecs_file).is_file():
-        raise FileNotFoundError(f"{vecs_file} not found. Run the merge step first.")
+        raise FileNotFoundError(
+            f"{vecs_file} not found. Run the merge step first."
+        )
 
     dtype = (
         torch.bfloat16
         if torch.cuda.is_available() and torch.cuda.is_bf16_supported()
         else torch.float32
     )
+
     model = SentenceTransformer(
         model_dir,
         config_kwargs={"audio_config": None},
         model_kwargs={"torch_dtype": dtype},
     )
+
     print("device:", model.device, "| dtype:", dtype)
 
     q = model.encode(
@@ -1294,10 +1235,12 @@ def test_search(model_dir=MODEL_DIR, jpeg_dir=JPEG_DIR, vecs_file=VECS_FILE, dat
         truncate_dim=DIM,
         normalize_embeddings=True,
     ).astype(np.float32)
+
     q /= np.linalg.norm(q)
 
     print(f'\nquery: "{query}"')
-    results = {}   # label -> list of (id, score, capture_key, path)
+
+    results = {}
 
     if mode in ("db", "both"):
         results["db"] = _hits_from_db(q, database_url, top_k)
@@ -1305,23 +1248,36 @@ def test_search(model_dir=MODEL_DIR, jpeg_dir=JPEG_DIR, vecs_file=VECS_FILE, dat
     if mode in ("file", "both"):
         raw = _hits_from_file(q, vecs_file, top_k)
         meta = _lookup(database_url, [i for i, _ in raw])
+
         results["file"] = [
-            (i, s, *meta.get(i, (None, None))) for i, s in raw
+            (i, s, *meta.get(i, (None, None)))
+            for i, s in raw
         ]
 
     for label, hits in results.items():
         print(f"\n--- {label} ---")
+
         for file_id, score, capture_key, path in hits:
-            jpg = jpeg_dir / f"{capture_key}.jpg" if capture_key else None
+            jpg = jpeg_dir / f"{file_id}.jpg"
+
             print(
                 f"{score:.3f}  id={file_id}  {path}"
-                f"{'' if jpg and jpg.is_file() else '  [jpg missing]'}"
+                f"{'' if jpg.is_file() else '  [jpg missing]'}"
             )
 
     if mode == "both":
-        db_keys = {h[2] for h in results["db"]}
-        file_keys = {h[2] for h in results["file"]}
-        print(f"\noverlap in top {top_k}: {len(db_keys & file_keys)}/{top_k}")
+        db_keys = {
+            h[2] if h[2] is not None else h[0]
+            for h in results["db"]
+        }
+
+        file_keys = {
+            h[2] if h[2] is not None else h[0]
+            for h in results["file"]
+        }
+
+        overlap = len(db_keys & file_keys)
+        print(f"\noverlap in top {top_k}: {overlap}/{top_k}")
 
 
 # UPLOAD BLOCK
@@ -1585,9 +1541,203 @@ def upload_jpegs_to_s3(jpeg_dir=JPEG_DIR,bucket=BUCKET,prefix=PREFIX,region="ap-
     }
 
 
+#HELATH BLOCK
+def show_pipeline_health(database_url=DATABASE_URL):
+    sql = """
+    WITH s3 AS (
+        SELECT
+            file_id,
+            BOOL_OR(status = 'uploaded') AS uploaded
+        FROM s3_upload_audit
+        WHERE file_id IS NOT NULL
+        GROUP BY file_id
+    )
+    SELECT
+        UPPER(SUBSTRING(f.path FROM '^([A-Za-z]):')) AS drive,
+        COUNT(DISTINCT f.id) AS total_files,
+
+        COUNT(DISTINCT e.file_id) AS extraction_audited,
+        COUNT(DISTINCT e.file_id) FILTER (
+            WHERE e.extraction_status = 'failed'
+        ) AS extraction_failed,
+        COUNT(DISTINCT e.file_id) FILTER (
+            WHERE e.extraction_status = 'no_log'
+        ) AS extraction_no_log,
+        COUNT(DISTINCT e.file_id) FILTER (
+            WHERE e.extraction_status = 'too_small'
+        ) AS extraction_too_small,
+
+        COUNT(DISTINCT f.id) FILTER (
+            WHERE s3.uploaded
+        ) AS s3_uploaded,
+        COUNT(DISTINCT f.id) FILTER (
+            WHERE s3.file_id IS NULL
+        ) AS s3_not_audited,
+        COUNT(DISTINCT f.id) FILTER (
+            WHERE s3.file_id IS NOT NULL AND NOT s3.uploaded
+        ) AS s3_not_uploaded
+
+    FROM files f
+    LEFT JOIN extraction_audit e ON e.file_id = f.id
+    LEFT JOIN s3 ON s3.file_id = f.id
+    GROUP BY drive
+    ORDER BY drive;
+    """
+
+    with psycopg.connect(database_url) as conn:
+        with conn.cursor() as cur:
+            cur.execute(sql)
+            rows = cur.fetchall()
+            columns = [desc[0] for desc in cur.description]
+
+    print("\nPIPELINE HEALTH")
+    print("=" * 174)
+    print(tabulate(
+        rows,
+        headers=columns,
+        tablefmt="rounded_outline",
+        intfmt=",",
+        numalign="right"
+    ))
+    print("=" * 174)
+
+    return rows
+
+def audit_extraction(database_url=DATABASE_URL, fetch=FETCH, out=OUT, results=RESULTS, batch_size=1000):
+
+    out = Path(out)
+    results = Path(results)
+
+    if fetch == "unembedded":
+        manifest = _fetch_unembedded_candidates(database_url)
+    elif fetch == "all":
+        manifest = _fetch_all_candidates(database_url)
+    else:
+        raise ValueError(fetch)
+
+    last = _load_last_results(results)
+
+    missing = 0
+    status_counts = {}
+    audited_ids = []
+
+    sql = """
+        INSERT INTO extraction_audit (
+            file_id,
+            expected_jpeg,
+            extraction_status,
+            extraction_errors,
+            capture_key_status,
+            audited_at
+        )
+        VALUES (%s, %s, %s, %s, %s, NOW())
+        ON CONFLICT (file_id)
+        DO UPDATE SET
+            expected_jpeg = EXCLUDED.expected_jpeg,
+            extraction_status = EXCLUDED.extraction_status,
+            extraction_errors = EXCLUDED.extraction_errors,
+            capture_key_status = EXCLUDED.capture_key_status,
+            audited_at = NOW()
+    """
+
+    with psycopg.connect(database_url) as conn:
+        with conn.cursor() as cur:
+            batch = []
+
+            for candidate in manifest:
+                id = candidate["id"]
+                jpg = out / f"{id}.jpg"
+
+                if jpg.is_file():
+                    continue
+
+                entry = last.get(id)
+                extraction_status = (
+                    entry.get("status") if entry else "no_log"
+                )
+
+                capture_key = _get_capture_key(
+                    candidate["image_uid"],
+                    candidate["model"],
+                    candidate["serial"],
+                    candidate["subsec_datetime_original"]
+                )
+
+                key_status = (
+                    "capture_key_formable"
+                    if capture_key is not None
+                    else "capture_key_unformable"
+                )
+
+                status_counts[extraction_status] = (
+                    status_counts.get(extraction_status, 0) + 1
+                )
+                status_counts[key_status] = (
+                    status_counts.get(key_status, 0) + 1
+                )
+
+                batch.append((
+                    candidate["id"],
+                    str(jpg),
+                    extraction_status,
+                    json.dumps(
+                        entry.get("errors", []) if entry else [],
+                        ensure_ascii=False
+                    ),
+                    key_status
+                ))
+
+                audited_ids.append(candidate["id"])
+                missing += 1
+
+                if len(batch) >= batch_size:
+                    cur.executemany(sql, batch)
+                    batch.clear()
+                    print(f"Audited {missing:,}", flush=True)
+
+            if batch:
+                cur.executemany(sql, batch)
+
+            # Remove stale audit records for this candidate set.
+            if fetch == "all":
+                cur.execute("""
+                    DELETE FROM extraction_audit
+                    WHERE file_id IN (
+                        SELECT id FROM files
+                    )
+                    AND file_id <> ALL(%s)
+                """, (audited_ids,))
+
+            elif fetch == "unembedded":
+                # Only clean records belonging to the current manifest.
+                cur.execute("""
+                    DELETE FROM extraction_audit
+                    WHERE file_id = ANY(%s)
+                    AND file_id <> ALL(%s)
+                """, (
+                    [candidate["id"] for candidate in manifest],
+                    audited_ids
+                ))
+
+            removed = cur.rowcount
+
+    print(f"\nTotal candidates: {len(manifest):,}")
+    print(f"Missing JPEGs: {missing:,}")
+    print(f"Stale audit records removed: {removed:,}")
+
+    print("\nStatus breakdown:")
+    for status, count in sorted(status_counts.items()):
+        print(f"  {status}: {count:,}")
+
+    print("\nAudit results saved to extraction_audit.")
+
+    return missing
+
 # CLI BLOCK
 def do_nothing(*args, **kwargs):
     print("Doing nothing. Use --all or specify a step to run.")
+
+
 
 def _parse_bool(value):
     if isinstance(value, bool):
@@ -1611,12 +1761,14 @@ STEPS = {
     "reconcile": reconcile_parent_child,
     "extract": extract_images,
     "gen": generate_embeddings,
-    "check": check_shards,
-    "merge": merge_shards_v2,
     "test": test_search,
     "upload": upload_jpegs_to_s3,
     "audit": audit_extraction,
+    "health": show_pipeline_health,
+
     "do_nothing": do_nothing,
+    "check": check_shards,
+    "merge": merge_shards_v2,
 }
 
 def main(argv=None):

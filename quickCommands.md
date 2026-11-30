@@ -60,6 +60,10 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 365   -keyout certs/key.pem -out
 
 psql -U postgres -h localhost
 
+pg_dump -h localhost -p 5432 -U postgres -d photo_search -F c -f "photo_search_backup.dump"
+
+pg_restore -h localhost -p 5432 -U postgres -d photo_search -c "photo_search_backup.dump"
+
 migrate create -ext sql -dir migrations -seq create_photo_schema
 
 migrate -path migrations -database "$DB" up

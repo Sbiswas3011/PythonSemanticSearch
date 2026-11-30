@@ -15,120 +15,274 @@
 # # cap.release()
 # # cv2.destroyAllWindows()
 
-import json
+
 from pathlib import Path
+import boto3
 import psycopg
+from botocore.exceptions import ClientError
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from botocore.config import Config
+from tqdm import tqdm
+
+DATABASE_URL = "postgres://postgres:skulblaka3011@localhost:5432/photo_search?sslmode=disable"
+JPEG_DIR = Path(r"C:\Users\JAYANTA\Desktop\PythonCases\jpegs_v2")
+BUCKET="thumbnail-s3-semanticsearch"
+PREFIX="jpegs_v2"
 
 
-def find_missing_jpegs(image_dir, output_file="missing_jpegs.jsonl"):
-    image_dir = Path(image_dir)
 
-    jpeg_ids = {p.stem for p in image_dir.glob("*.jpg")}
-
-    sql = """
-        SELECT id, path, filename, size, capture_key, parent_capture_key
-        FROM files
-        WHERE capture_key IS NOT NULL
-           OR parent_capture_key IS NOT NULL
+def get_rename_mapping(database_url=DATABASE_URL):
+    """
+    Returns:
+        {
+            "capture_key": file_id,
+            "parent_capture_key_123": file_id,
+        }
     """
 
-    missing = 0
-    checked = 0
+    sql = """
+        SELECT
+            CASE
+                WHEN f.parent_capture_key IS NOT NULL
+                    THEN f.parent_capture_key::text || '_' || f.id::text
+                WHEN f.capture_key IS NOT NULL
+                    THEN f.capture_key::text
+            END AS jpeg_id,
+            f.id AS file_id
+        FROM files f
+        WHERE NOT EXISTS (
+            SELECT 1
+            FROM extraction_audit e
+            WHERE e.file_id = f.id
+        )
+        AND (
+            f.parent_capture_key IS NOT NULL
+            OR f.capture_key IS NOT NULL
+        )
+    """
 
-    with psycopg.connect(
-        "postgres://postgres:skulblaka3011@localhost:5432/photo_search?sslmode=disable"
-    ) as conn:
-
-        with conn.cursor() as cur, open(output_file, "w", encoding="utf-8") as f:
+    with psycopg.connect(database_url) as conn:
+        with conn.cursor() as cur:
             cur.execute(sql)
+            rows = cur.fetchall()
 
-            for row in cur:
-                checked += 1
+    mapping = {}
 
-                file_id, path, filename, size, capture_key, parent_capture_key = row
+    for jpeg_id, file_id in rows:
+        if jpeg_id in mapping:
+            raise ValueError(f"Duplicate JPEG ID: {jpeg_id}")
 
-                if parent_capture_key is not None:
-                    expected_name = f"{parent_capture_key}_{file_id}"
-                    record_type = "child"
-                else:
-                    expected_name = str(capture_key)
-                    record_type = "parent"
+        mapping[jpeg_id] = file_id
 
-                if expected_name not in jpeg_ids:
-                    f.write(json.dumps({
-                        "id": file_id,
-                        "path": path,
-                        "filename": filename,
-                        "size": size,
-                        "capture_key": str(capture_key) if capture_key else None,
-                        "parent_capture_key": str(parent_capture_key) if parent_capture_key else None,
-                        "record_type": record_type,
-                        "expected_jpeg": expected_name + ".jpg"
-                    }, default=str) + "\n")
+    print(f"Mappings loaded: {len(mapping):,}")
 
-                    missing += 1
-
-    print(f"DB records checked: {checked}")
-    print(f"Records with JPEG: {checked - missing}")
-    print(f"Missing JPEGs: {missing}")
-    print(f"Output: {output_file}")
+    return mapping
 
 
-# find_missing_jpegs(
-#     r"C:\Users\JAYANTA\Desktop\PythonCases\jpegs_v2"
-# )
+def rename_local_images(mapping, jpeg_dir=JPEG_DIR, dry_run=True):
+    jpeg_dir = Path(jpeg_dir)
 
-# import json
+    renamed = 0
+    missing = 0
+    missing_local = 0
+    collisions = 0
 
-# total = 0
-# error_count = 0
+    for jpeg_id, file_id in tqdm(mapping.items(), desc="Local images"):
 
-# with open("extract_results.jsonl", encoding="utf-8") as f:
-#     for line in f:
-#         if not line.strip():
-#             continue
+        source = jpeg_dir / f"{jpeg_id}.jpg"
+        if not source.exists():
+            source = jpeg_dir / f"{jpeg_id}.jpeg"
 
-#         record = json.loads(line)
-#         total += 1
+        target = jpeg_dir / f"{file_id}.jpg"
 
-#         if record.get("errors"):
-#             error_count += 1
+        if not source.exists():
+            if target.exists():
+                missing_local += 1
+                continue
 
-# print("Total records:", total)
-# print("Records with errors:", error_count)
-# print("Records without errors:", total - error_count)
+            missing += 1
+            continue
 
-from pathlib import Path
-import numpy as np
+        if target.exists():
+            collisions += 1
+            continue
 
-shard_dir = Path("shards")
+        if not dry_run:
+            source.rename(target)
 
-for shard in sorted(shard_dir.glob("shard_*.npz")):
-    if shard.name.endswith(".tmp.npz"):
-        continue
+        renamed += 1
 
-    with np.load(shard, allow_pickle=True) as data:
-        ids = data["ids"].copy()
-        capture_keys = data["capture_keys"].copy()
-        vectors = data["vectors"].copy()
-
-    # Convert None to empty string
-    capture_keys = np.asarray(
-        ["" if x is None else str(x) for x in capture_keys],
-        dtype=str
+    print(
+        f"Local | renamed: {renamed:,} | "
+        f"missing: {missing:,} | collisions: {collisions:,} | missing_local: {missing_local:,}"
     )
 
-    tmp = shard.with_name(shard.stem + ".tmp.npz")
+    return renamed
 
-    np.savez(
-        tmp,
-        ids=ids,
-        capture_keys=capture_keys,
-        vectors=vectors
+
+def rename_s3_images(
+    mapping,
+    bucket=BUCKET,
+    prefix=PREFIX,
+    region="ap-south-1",
+    workers=32,
+    dry_run=True,
+):
+    prefix = prefix.strip("/")
+    base = f"{prefix}/" if prefix else ""
+
+    session = boto3.Session(region_name=region)
+
+    s3 = session.client(
+        "s3",
+        config=Config(
+            max_pool_connections=workers + 5,
+            retries={"max_attempts": 5, "mode": "adaptive"},
+        ),
     )
 
-    tmp.replace(shard)
+    # List existing objects once
+    print("Listing S3 objects...")
 
-    print(f"Converted {shard.name}: {len(ids):,} records")
+    existing = set()
+    paginator = s3.get_paginator("list_objects_v2")
 
-print("All shards converted.")
+    for page in paginator.paginate(Bucket=bucket, Prefix=base):
+        existing.update(obj["Key"] for obj in page.get("Contents", []))
+
+    print(f"Found {len(existing):,} objects")
+
+    renamed = 0
+    missing = 0
+    missing_local = 0
+    collisions = 0
+    tasks = []
+
+    # Identify rename operations (same logic as local)
+    for jpeg_id, file_id in tqdm(mapping.items(), desc="S3 images"):
+
+        source = f"{base}{jpeg_id}.jpg"
+        if source not in existing:
+            source = f"{base}{jpeg_id}.jpeg"
+
+        target = f"{base}{file_id}.jpg"
+
+        if source not in existing:
+            if target in existing:
+                missing_local += 1
+                continue
+
+            missing += 1
+            continue
+
+        if target in existing:
+            collisions += 1
+            continue
+
+        tasks.append((source, target, file_id))
+        renamed += 1
+
+    print(
+        f"S3 | renamed: {renamed:,} | "
+        f"missing: {missing:,} | collisions: {collisions:,} | "
+        f"missing_local: {missing_local:,}"
+    )
+
+    if dry_run:
+        return renamed
+
+    # Copy + delete in parallel
+    def rename_one(task):
+        source, target, file_id = task
+
+        s3.copy_object(
+            Bucket=bucket,
+            Key=target,
+            CopySource={"Bucket": bucket, "Key": source},
+            MetadataDirective="COPY",
+        )
+
+        s3.delete_object(Bucket=bucket, Key=source)
+
+        return source, target, file_id
+
+    successful = []
+    failed = []
+
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        futures = {
+            executor.submit(rename_one, task): task
+            for task in tasks
+        }
+
+        with tqdm(total=len(tasks), desc="Renaming S3", unit="objects") as pbar:
+            for future in as_completed(futures):
+                try:
+                    successful.append(future.result())
+                except Exception as e:
+                    failed.append({
+                        "task": futures[future],
+                        "error": repr(e),
+                    })
+
+                pbar.update(1)
+
+    print(f"\nS3 | renamed: {len(successful):,} | failed: {len(failed):,}")
+
+    return successful, failed
+
+
+def rename_jpegs_everywhere(
+    jpeg_dir=JPEG_DIR,
+    bucket=BUCKET,
+    prefix=PREFIX,
+    database_url=DATABASE_URL,
+    region="ap-south-1",
+    dry_run=True,
+):
+    mapping = get_rename_mapping(database_url)
+
+    print(f"\nMappings: {len(mapping):,}")
+    print(f"Directory: {jpeg_dir}")
+    print(f"S3: s3://{bucket}/{prefix}/")
+    print(f"Dry run: {dry_run}")
+
+    # local_count = rename_local_images(
+    #     mapping,
+    #     jpeg_dir=jpeg_dir,
+    #     dry_run=dry_run,
+    # )
+
+    successful,failed = rename_s3_images(
+        mapping,
+        bucket=bucket,
+        prefix=prefix,
+        region=region,
+        dry_run=dry_run,
+    )
+
+    # audit_count = update_s3_audit(
+    #     successful,
+    #     jpeg_dir=jpeg_dir,
+    #     bucket=bucket,
+    #     database_url=database_url,
+    #     dry_run=dry_run,
+    # )
+
+    print("\nComplete")
+    # print(f"Local renames: {local_count:,}")
+    print(f"S3 renames: {len(successful):,}")
+    # print(f"Audit rows: {audit_count:,}")
+
+    return {
+        "mapping": len(mapping),
+        # "local_renames": local_count,
+        "s3_renames": len(successful),
+        # "audit_updates": audit_count,
+    }
+
+
+result = rename_jpegs_everywhere(
+    jpeg_dir="jpegs_v2",
+    dry_run=False,
+)

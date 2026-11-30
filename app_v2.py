@@ -34,6 +34,8 @@ if os.name == "nt":
 else:
     MODEL_DIR = "/opt/semantic-search/model/embeddinggemma2"
 
+EMB_FILE = BASE / "embeddingsv2.npz"
+
 DATABASE_URL = os.environ["DATABASE_URL"]
 
 DIM = 768
@@ -46,7 +48,7 @@ IMG_KWARGS = {"image": {"max_soft_tokens": 1120}}
 S3_BUCKET = os.environ.get(
     "S3_BUCKET", "thumbnail-s3-semanticsearch"
 )
-S3_PREFIX = os.environ.get("S3_PREFIX", "jpegs").strip("/")
+S3_PREFIX = os.environ.get("S3_PREFIX", "jpegs_v2").strip("/")
 AWS_REGION = os.environ.get("AWS_DEFAULT_REGION", "ap-south-1")
 
 JPEG_DIR = r"C:\Users\JAYANTA\Desktop\PythonCases\jpegs_v2"
@@ -62,6 +64,8 @@ CORS(app, resources={
         "origins": [
             "https://sbiswas3011.github.io",
             "http://localhost:5173",
+            "http://192.168.29.220:5173",
+            "https://followed-imposed-cabinet-pending.trycloudflare.com"
         ]
     }
 })
@@ -185,14 +189,54 @@ def encode_query(q="", image=None, dim=0):
 # ============================================================
 # DATABASE SEARCH
 # ============================================================
-
-def search_db(query_vector, dim=0, offset=0, limit=PAGE):
+def search_npz(query_vector, dim=0, offset=0, limit=PAGE):
     """
-    Search PostgreSQL using cosine distance.
-
-    contrastive_embedding is used for ranking.
+    Exact cosine similarity search against NPZ embeddings.
     """
 
+    data = np.load(EMB_FILE, allow_pickle=False)
+
+    ids = data["ids"]
+    capture_keys = data["capture_keys"]
+    vectors = data["vectors"]
+
+    target_dim = EMBED_DIMS[dim]
+    vectors = vectors[:, :target_dim]
+    query_vector = query_vector[:target_dim]
+
+    scores = (
+        vectors @ query_vector
+    ) / (
+        np.linalg.norm(vectors, axis=1) *
+        np.linalg.norm(query_vector)
+    )
+
+    total = len(scores)
+
+    order = np.argsort(scores)[::-1][offset:offset + limit]
+
+    results = [
+        {
+            "id": str(ids[i].item()),
+            "capture_key": capture_keys[i].item(),
+            "score": round(float(scores[i]), 4),
+            "raw_path": None,
+        }
+        for i in order
+    ]
+
+    return total, results
+
+def search_db(query_vector, dim=0, offset=0, limit=PAGE, source="npz"):
+    """
+    Search either PostgreSQL or the NPZ file using cosine similarity.
+    """
+
+    if source == "npz":
+        return search_npz(query_vector, dim, offset, limit)
+
+    if source != "db":
+        raise ValueError("source must be 'db' or 'npz'")
     target_dim = EMBED_DIMS[dim]
 
     # Dimensions are selected from a fixed whitelist.
@@ -214,7 +258,7 @@ def search_db(query_vector, dim=0, offset=0, limit=PAGE):
     """
 
     count_sql = """
-        SELECT COUNT(*)
+        SELECT COUNT(id)
         FROM files
         WHERE contrastive_embedding IS NOT NULL
     """
@@ -638,9 +682,8 @@ if __name__ == "__main__":
 
     print("Ready.", flush=True)
 
-    app.run(
-        host="0.0.0.0",
-        port=8000,
-        debug=False,
-        use_reloader=False,
-    )
+    app.run(host="0.0.0.0",port=8000,debug=False,use_reloader=False,ssl_context='adhoc') #https
+
+    app.run(host="0.0.0.0",port=8000,debug=False,use_reloader=False) #http
+
+    #TODO: make searches faster

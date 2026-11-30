@@ -32,3 +32,4 @@ scan_summary.json
 *.txt
 jpegs_v2/*
 extract_results.jsonl
+*.dump
