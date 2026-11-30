@@ -227,9 +227,9 @@ def search_npz(query_vector, dim=0, offset=0, limit=PAGE):
 
     return total, results
 
-def search_db(query_vector, dim=0, offset=0, limit=PAGE, source="npz"):
+def search_db(query_vector, dim=0, offset=0, limit=PAGE, source="db"):
     """
-    Search either PostgreSQL or the NPZ file using cosine similarity.
+    Search PostgreSQL or NPZ using cosine similarity.
     """
 
     if source == "npz":
@@ -237,23 +237,23 @@ def search_db(query_vector, dim=0, offset=0, limit=PAGE, source="npz"):
 
     if source != "db":
         raise ValueError("source must be 'db' or 'npz'")
+
     target_dim = EMBED_DIMS[dim]
 
-    # Dimensions are selected from a fixed whitelist.
     if target_dim == DIM:
-        expression = "contrastive_embedding"
+        expression = "contrastive_embedding::halfvec(768)"
     else:
-        expression = f"subvector(contrastive_embedding, 1, {target_dim})"
+        expression = f"subvector(contrastive_embedding, 1, {target_dim})::halfvec({target_dim})"
 
     sql = f"""
         SELECT
             id,
             capture_key,
             path,
-            1 - ({expression} <=> %s) AS score
+            1 - ({expression} <=> %s::halfvec({target_dim})) AS score
         FROM files
         WHERE contrastive_embedding IS NOT NULL
-        ORDER BY {expression} <=> %s
+        ORDER BY {expression} <=> %s::halfvec({target_dim})
         LIMIT %s OFFSET %s
     """
 
@@ -265,6 +265,8 @@ def search_db(query_vector, dim=0, offset=0, limit=PAGE, source="npz"):
 
     with get_connection() as conn:
         with conn.cursor() as cur:
+            # Increase HNSW search breadth for better recall.
+            cur.execute("SET LOCAL hnsw.ef_search = 100")
 
             cur.execute(count_sql)
             total = cur.fetchone()[0]
@@ -273,18 +275,17 @@ def search_db(query_vector, dim=0, offset=0, limit=PAGE, source="npz"):
                 sql,
                 (query_vector, query_vector, limit, offset)
             )
-
             rows = cur.fetchall()
 
-    results = []
-
-    for file_id, capture_key, path, score in rows:
-        results.append({
+    results = [
+        {
             "id": str(file_id),
             "capture_key": capture_key,
             "score": round(float(score), 4),
             "raw_path": path,
-        })
+        }
+        for file_id, capture_key, path, score in rows
+    ]
 
     return total, results
 
@@ -393,6 +394,7 @@ def search():
             dim=dim,
             offset=offset,
             limit=PAGE,
+            source="db"
         )
 
         response = {
@@ -684,6 +686,6 @@ if __name__ == "__main__":
 
     app.run(host="0.0.0.0",port=8000,debug=False,use_reloader=False,ssl_context='adhoc') #https
 
-    app.run(host="0.0.0.0",port=8000,debug=False,use_reloader=False) #http
+    # app.run(host="0.0.0.0",port=8000,debug=False,use_reloader=False) #http
 
     #TODO: make searches faster
