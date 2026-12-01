@@ -22,6 +22,8 @@ from pgvector.psycopg import register_vector
 import boto3
 from botocore.exceptions import ClientError
 
+from psycopg_pool import ConnectionPool
+
 
 # ============================================================
 # CONFIGURATION
@@ -89,16 +91,24 @@ query_cache = OrderedDict()
 image_cache = OrderedDict()
 
 CACHE_MAX = 20
-
+_embedding_count = None
 
 # ============================================================
 # DATABASE
 # ============================================================
+pool = ConnectionPool(
+    conninfo=DATABASE_URL,
+    min_size=2,
+    max_size=10,
+    kwargs={
+        "autocommit": False,
+    },
+    configure=register_vector,
+    open=True,
+)
 
 def get_connection():
-    conn = psycopg.connect(DATABASE_URL)
-    register_vector(conn)
-    return conn
+    return pool.connection()
 
 
 def db_health():
@@ -227,10 +237,15 @@ def search_npz(query_vector, dim=0, offset=0, limit=PAGE):
 
     return total, results
 
+import time
+
 def search_db(query_vector, dim=0, offset=0, limit=PAGE, source="db"):
     """
     Search PostgreSQL or NPZ using cosine similarity.
     """
+
+    t0 = time.perf_counter()
+    timings = {}
 
     if source == "npz":
         return search_npz(query_vector, dim, offset, limit)
@@ -238,12 +253,18 @@ def search_db(query_vector, dim=0, offset=0, limit=PAGE, source="db"):
     if source != "db":
         raise ValueError("source must be 'db' or 'npz'")
 
+    # 1. Prepare SQL
+    t = time.perf_counter()
+
     target_dim = EMBED_DIMS[dim]
 
     if target_dim == DIM:
         expression = "contrastive_embedding::halfvec(768)"
     else:
-        expression = f"subvector(contrastive_embedding, 1, {target_dim})::halfvec({target_dim})"
+        expression = (
+            f"subvector(contrastive_embedding, 1, {target_dim})"
+            f"::halfvec({target_dim})"
+        )
 
     sql = f"""
         SELECT
@@ -257,25 +278,50 @@ def search_db(query_vector, dim=0, offset=0, limit=PAGE, source="db"):
         LIMIT %s OFFSET %s
     """
 
-    count_sql = """
-        SELECT COUNT(id)
-        FROM files
-        WHERE contrastive_embedding IS NOT NULL
-    """
+    timings["sql_build"] = time.perf_counter() - t
+
+    # 2. Connection establishment
+    t = time.perf_counter()
 
     with get_connection() as conn:
+
+        timings["connection"] = time.perf_counter() - t
+
         with conn.cursor() as cur:
-            # Increase HNSW search breadth for better recall.
+
+            # 3. Configure HNSW
+            t = time.perf_counter()
+
             cur.execute("SET LOCAL hnsw.ef_search = 100")
 
-            cur.execute(count_sql)
-            total = cur.fetchone()[0]
+            timings["hnsw_setup"] = time.perf_counter() - t
+
+            # 4. Cached count lookup
+            t = time.perf_counter()
+
+            total = get_embedding_count(conn)
+
+            timings["count"] = time.perf_counter() - t
+
+            # 5. Execute vector query
+            t = time.perf_counter()
 
             cur.execute(
                 sql,
                 (query_vector, query_vector, limit, offset)
             )
+
+            timings["query_execute"] = time.perf_counter() - t
+
+            # 6. Fetch results
+            t = time.perf_counter()
+
             rows = cur.fetchall()
+
+            timings["fetch"] = time.perf_counter() - t
+
+    # 7. Format results
+    t = time.perf_counter()
 
     results = [
         {
@@ -286,6 +332,19 @@ def search_db(query_vector, dim=0, offset=0, limit=PAGE, source="db"):
         }
         for file_id, capture_key, path, score in rows
     ]
+
+    timings["format"] = time.perf_counter() - t
+
+    # 8. Total
+    timings["total"] = time.perf_counter() - t0
+
+    print(
+        "[SEARCH TIMING] "
+        + " | ".join(
+            f"{name}={duration * 1000:.2f}ms"
+            for name, duration in timings.items()
+        )
+    )
 
     return total, results
 
@@ -333,21 +392,41 @@ def health():
 @app.route("/search", methods=["GET", "POST"])
 def search():
 
-    q = request.values.get("q", "").strip()
-    search_id = request.values.get("search_id")
+    request_start = time.perf_counter()
+    timings = {}
+
+    def mark(name, start):
+        timings[name] = (time.perf_counter() - start) * 1000
 
     try:
+        t = time.perf_counter()
+
+        q = request.values.get("q", "").strip()
+        search_id = request.values.get("search_id")
+
         offset = max(0, int(request.values.get("offset", 0)))
         dim = int(request.values.get("dim", 0))
 
         if not 0 <= dim < len(EMBED_DIMS):
             return jsonify(error="Invalid dimension"), 400
 
+        mark("request_params", t)
+
         image = None
+
+        # Image parsing
+        t = time.perf_counter()
 
         if request.method == "POST":
             if search_id is None and "image" in request.files:
-                image = Image.open(request.files["image"].stream).convert("RGB")
+                image = Image.open(
+                    request.files["image"].stream
+                ).convert("RGB")
+
+        mark("image_processing", t)
+
+        # Resolve query vector
+        t = time.perf_counter()
 
         if search_id is not None:
 
@@ -361,6 +440,10 @@ def search():
             if cached_dim != dim:
                 return jsonify(error="Search dimension mismatch."), 400
 
+            timings["cache_lookup"] = (
+                time.perf_counter() - t
+            ) * 1000
+
         else:
 
             if not q and image is None:
@@ -368,19 +451,46 @@ def search():
 
             cache_key = (q, dim) if image is None else None
 
+            t = time.perf_counter()
+
             query_vector = (
                 get_cached_query(query_cache, cache_key)
                 if cache_key is not None
                 else None
             )
 
+            timings["query_cache_lookup"] = (
+                time.perf_counter() - t
+            ) * 1000
+
             if query_vector is None:
-                query_vector = encode_query(q, image=image, dim=dim)
+
+                t = time.perf_counter()
+
+                query_vector = encode_query(
+                    q,
+                    image=image,
+                    dim=dim
+                )
+
+                timings["encoding"] = (
+                    time.perf_counter() - t
+                ) * 1000
 
                 if cache_key is not None:
-                    cache_query(query_cache, cache_key, query_vector)
+                    t = time.perf_counter()
+
+                    cache_query(
+                        query_cache,
+                        cache_key,
+                        query_vector
+                    )
+
+                    mark("query_cache_write", t)
 
             if image is not None:
+                t = time.perf_counter()
+
                 search_id = str(uuid.uuid4())
 
                 cache_query(
@@ -388,6 +498,11 @@ def search():
                     search_id,
                     (query_vector, dim)
                 )
+
+                mark("image_cache_write", t)
+
+        # Database search
+        t = time.perf_counter()
 
         total, results = search_db(
             query_vector,
@@ -397,6 +512,11 @@ def search():
             source="db"
         )
 
+        mark("database_search", t)
+
+        # Response construction
+        t = time.perf_counter()
+
         response = {
             "total": total,
             "results": results,
@@ -405,7 +525,29 @@ def search():
         if search_id:
             response["search_id"] = search_id
 
-        return jsonify(response)
+        mark("response_construction", t)
+
+        # JSON serialization
+        t = time.perf_counter()
+
+        result = jsonify(response)
+
+        mark("jsonify", t)
+
+        timings["total"] = (
+            time.perf_counter() - request_start
+        ) * 1000
+
+        print(
+            "[API SEARCH TIMING] "
+            + " | ".join(
+                f"{name}={duration:.2f}ms"
+                for name, duration in timings.items()
+            ),
+            flush=True
+        )
+
+        return result
 
     except (ValueError, TypeError) as e:
         return jsonify(error=str(e)), 400
@@ -665,6 +807,19 @@ def correct_image():
 # ============================================================
 # STARTUP
 # ============================================================
+def get_embedding_count(conn):
+    global _embedding_count
+
+    if _embedding_count is None:
+        with conn.cursor() as cur:
+            cur.execute("""
+                SELECT COUNT(id)
+                FROM files
+                WHERE contrastive_embedding IS NOT NULL
+            """)
+            _embedding_count = cur.fetchone()[0]
+
+    return _embedding_count
 
 if __name__ == "__main__":
 
@@ -681,6 +836,9 @@ if __name__ == "__main__":
             prompt_name="SearchQuery",
             convert_to_numpy=True,
         )
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            get_embedding_count(conn)
 
     print("Ready.", flush=True)
 
