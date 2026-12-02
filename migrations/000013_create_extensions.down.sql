@@ -1,0 +1,2 @@
+DROP EXTENSION IF EXISTS pg_buffercache;
+DROP EXTENSION IF EXISTS pg_prewarm;

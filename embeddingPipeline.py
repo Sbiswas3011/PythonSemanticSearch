@@ -116,10 +116,11 @@ def _get_capture_key(image_uid, model, serial, timestamp):
 
     return uuid.uuid5(uuid.NAMESPACE_URL, key)
 
+
 def store_scan(source, database_url=DATABASE_URL):
 
-    #TODO: handle the case of repeated scan by getting paths from db and populating a dictionary to avoid reprocessing them
-    #TODO: handle parent_capture_key
+    # TODO: handle the case of repeated scan by getting paths from db and populating a dictionary to avoid reprocessing them
+    # TODO: handle parent_capture_key
 
     if not database_url:
         raise ValueError("Provide --database-url or set DATABASE_URL")
@@ -140,13 +141,15 @@ def store_scan(source, database_url=DATABASE_URL):
             original_document_id,
             document_id,
             instance_id,
+            derivedfrom_docid,
+            derivedfrom_instanceid,
             capture_key,
             tracking
         )
         VALUES (
             %s, %s, %s, %s, %s, %s,
             %s, %s, %s, %s, %s, %s, %s, %s,
-            %s, %s
+            %s, %s, %s, %s
         )
         ON CONFLICT (path) DO UPDATE SET
             drive_id = EXCLUDED.drive_id,
@@ -162,6 +165,8 @@ def store_scan(source, database_url=DATABASE_URL):
             original_document_id = EXCLUDED.original_document_id,
             document_id = EXCLUDED.document_id,
             instance_id = EXCLUDED.instance_id,
+            derivedfrom_docid = EXCLUDED.derivedfrom_docid,
+            derivedfrom_instanceid = EXCLUDED.derivedfrom_instanceid,
             capture_key = COALESCE(EXCLUDED.capture_key, files.capture_key),
             tracking = EXCLUDED.tracking,
             status = 'present',
@@ -183,10 +188,10 @@ def store_scan(source, database_url=DATABASE_URL):
                     if not line:
                         continue
 
-                    fields = line.split("|", 8)
+                    fields = line.split("|", 10)
 
-                    if len(fields) != 9:
-                        print(f"Invalid line {line_no}: expected 9 fields")
+                    if len(fields) != 11:
+                        print(f"Invalid line {line_no}: expected 11 fields, got {len(fields)}")
                         skipped += 1
                         continue
 
@@ -200,6 +205,8 @@ def store_scan(source, database_url=DATABASE_URL):
                         original_document_id,
                         document_id,
                         instance_id,
+                        derivedfrom_docid,
+                        derivedfrom_instanceid,
                     ) = [_clean(x) for x in fields]
 
                     try:
@@ -243,6 +250,8 @@ def store_scan(source, database_url=DATABASE_URL):
                         original_document_id,
                         document_id,
                         instance_id,
+                        derivedfrom_docid,
+                        derivedfrom_instanceid,
                         capture_key,
                         tracking,
                     ))
@@ -253,10 +262,7 @@ def store_scan(source, database_url=DATABASE_URL):
                         conn.commit()
                         batch.clear()
 
-                        print(
-                            f"Stored: {inserted:,}",
-                            flush=True
-                        )
+                        print(f"Stored: {inserted:,}", flush=True)
 
             if batch:
                 cur.executemany(sql, batch)
@@ -269,6 +275,7 @@ def store_scan(source, database_url=DATABASE_URL):
         f"\nSkipped: {skipped:,}",
         flush=True,
     )
+
 
 
 # RECONCILIATION BLOCK

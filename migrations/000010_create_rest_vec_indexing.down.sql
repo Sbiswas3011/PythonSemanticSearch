@@ -1,0 +1,1 @@
+DROP INDEX CONCURRENTLY IF EXISTS idx_files_embedding_halfvec_512_hnsw;
