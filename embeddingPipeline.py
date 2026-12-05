@@ -41,7 +41,7 @@ DIM = 768
 BATCH = 8
 IMG_KWARGS = {"image": {"max_soft_tokens": 1120}}
 QUERY = "a flamingo flying alone"
-FETCH = "all" 
+FETCH = "unembedded"  # unembedded, all, custom
 NS = uuid.UUID("6f1c0d2e-0000-4000-8000-000000000001")  # never change this once used
 EXTENSIONS = ["jpg", "jpeg", "cr2", "cr3"]
 IGNORE_DIRS = ["$RECYCLE.BIN", "System Volume Information"]
@@ -613,7 +613,7 @@ def _load_last_results(results):
     return last
 
 def _finished(candidate, last, out):
-    result = last.get(candidate["output_id"])
+    result = last.get(candidate["id"])
 
     if result is None:
         return False
@@ -681,7 +681,7 @@ def extract_images(database_url=DATABASE_URL,fresh_start=FRESH_START,out=OUT,res
                 log.write(json.dumps(result, ensure_ascii=False) + "\n")
                 log.flush()
 
-                last[result["output_id"]] = result
+                last[result["id"]] = result
                 counts[result["status"]] = (
                     counts.get(result["status"], 0) + 1
                 )
@@ -961,7 +961,7 @@ def merge_shards_v2(shard_dir=SHARD_DIR,vecs_file=VECS_FILE,database_url=DATABAS
 
     print("Database updated.")
 
-def generate_embeddings(model_dir=MODEL_DIR,jpeg_dir=JPEG_DIR,database_url=DATABASE_URL,vecs_file=VECS_FILE,chunk_size=CHUNK,batch_size=BATCH,dim=DIM,shard_dir=SHARD_DIR,fetch="custom",overwrite=False):
+def generate_embeddings(model_dir=MODEL_DIR,jpeg_dir=JPEG_DIR,database_url=DATABASE_URL,vecs_file=VECS_FILE,chunk_size=CHUNK,batch_size=BATCH,dim=DIM,shard_dir=SHARD_DIR,fetch=FETCH,overwrite=False):
 
     #TODO: handle case of interrupted failed logs not printing
 
@@ -1019,7 +1019,7 @@ def generate_embeddings(model_dir=MODEL_DIR,jpeg_dir=JPEG_DIR,database_url=DATAB
     records = []
 
     for candidate in candidates:
-        jpg = jpeg_dir / f'{candidate["output_id"]}.jpg'
+        jpg = jpeg_dir / f'{candidate["id"]}.jpg'
 
         if not jpg.is_file():
             continue
@@ -1765,9 +1765,9 @@ def _parse_bool(value):
 STEPS = {
     "scan": scan_path,
     "store": store_scan,
-    "reconcile": reconcile_parent_child,
     "extract": extract_images,
     "gen": generate_embeddings,
+    "reconcile": reconcile_parent_child,
     "test": test_search,
     "upload": upload_jpegs_to_s3,
     "audit": audit_extraction,

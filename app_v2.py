@@ -6,9 +6,10 @@ import threading
 from pathlib import Path
 from collections import OrderedDict
 import time
+import json
 
 import numpy as np
-import psycopg
+import hashlib
 import torch
 import torch.nn.functional as F
 
@@ -90,6 +91,9 @@ db_lock = threading.Lock()
 # Cache query vectors, not complete search results.
 query_cache = OrderedDict()
 image_cache = OrderedDict()
+search_cache = OrderedDict()
+
+FILTER_COLUMNS = {"drive_id", "extension", "model", "serial_number", "status", "tracking"}
 
 CACHE_MAX = 20
 _embedding_count = None
@@ -115,9 +119,9 @@ def get_connection():
 def db_health(prewarm=False):
     indexes = [
         "idx_files_embedding_halfvec_hnsw",
-        # "idx_files_embedding_halfvec_512_hnsw",
-        # "idx_files_embedding_halfvec_256_hnsw",
-        # "idx_files_embedding_halfvec_128_hnsw",
+        "idx_files_embedding_halfvec_512_hnsw",
+        "idx_files_embedding_halfvec_256_hnsw",
+        "idx_files_embedding_halfvec_128_hnsw",
     ]
 
     with get_connection() as conn:
@@ -197,7 +201,6 @@ def parse_query(q):
             terms.append((part, sign))
 
     return terms
-
 
 def encode_query(q="", image=None, dim=0):
     """Create one normalized query vector."""
@@ -352,7 +355,7 @@ def search_npz(query_vector, dim=0, offset=0, limit=PAGE):
 
     return total, results, timings
 
-def search_db(query_vector, dim=0, offset=0, limit=PAGE, source="db", explain=False):
+def search_db(query_vector, dim=0, offset=0, limit=PAGE, source="db", explain=False, filters=None):
     """
     Search PostgreSQL or NPZ using cosine similarity.
     """
@@ -385,6 +388,28 @@ def search_db(query_vector, dim=0, offset=0, limit=PAGE, source="db", explain=Fa
             f"::halfvec({target_dim})"
         )
 
+    # Build the filter clauses (column names come from the whitelist only)
+    conditions = []
+    filter_params = []
+
+    for key, value in filters.items():
+        if key in FILTER_COLUMNS:
+            if isinstance(value, list):
+                conditions.append(f"{key} = ANY(%s)")
+            else:
+                conditions.append(f"{key} = %s")
+            filter_params.append(value)
+        elif key == "size_min":
+            conditions.append("size >= %s")
+            filter_params.append(value)
+        elif key == "size_max":
+            conditions.append("size <= %s")
+            filter_params.append(value)
+        else:
+            raise ValueError(f"Unknown filter: {key}")
+
+    where_extra = "".join(f" AND {c}" for c in conditions)
+
     sql = f"""
         SELECT
             id,
@@ -392,10 +417,13 @@ def search_db(query_vector, dim=0, offset=0, limit=PAGE, source="db", explain=Fa
             path,
             1 - ({expression} <=> %s::halfvec({target_dim})) AS score
         FROM files
-        WHERE contrastive_embedding IS NOT NULL
+        WHERE contrastive_embedding IS NOT NULL {where_extra}
         ORDER BY {expression} <=> %s::halfvec({target_dim})
         LIMIT %s OFFSET %s
     """
+
+    # Order must match the %s order in the SQL above
+    # params = [query_vector, *filter_params, query_vector, limit, offset]
 
     mark("sql_build")
 
@@ -404,6 +432,7 @@ def search_db(query_vector, dim=0, offset=0, limit=PAGE, source="db", explain=Fa
 
         with conn.cursor() as cur:
             cur.execute("SET LOCAL hnsw.ef_search = 100")
+            cur.execute("SET LOCAL hnsw.iterative_scan = relaxed_order")
             mark("hnsw_setup")
 
             total = get_embedding_count(conn)
@@ -412,18 +441,18 @@ def search_db(query_vector, dim=0, offset=0, limit=PAGE, source="db", explain=Fa
             if explain:
                 cur.execute(
                     "EXPLAIN (ANALYZE, BUFFERS) " + sql,
-                    (query_vector, query_vector, limit, offset),
+                    (query_vector, *filter_params, query_vector, limit, offset),
                 )
                 plan = "\n".join(row[0] for row in cur.fetchall())
                 print("[EXPLAIN]\n" + plan, flush=True)
                 last = time.perf_counter()  # don't count explain time in the next mark
 
-            cur.execute(sql, (query_vector, query_vector, limit, offset))
+            cur.execute(sql, (query_vector, *filter_params, query_vector, limit, offset))
             mark("query_execute")
 
             # debug only: build the final query string
             # with psycopg.ClientCursor(conn) as dbg:
-            #     print(f"SQL Query: {dbg.mogrify(sql, (query_vector, query_vector, limit, offset))}", flush=True)
+            #     print(f"SQL Query: {dbg.mogrify(sql, (query_vector, *filter_params, query_vector, limit, offset))}", flush=True)
 
             rows = cur.fetchall()
             mark("fetch")
@@ -503,86 +532,66 @@ def search():
         nonlocal last
         now = time.perf_counter()
         timings[name] = round((now - last) * 1000, 2)
-        last = now
+        last = now 
 
     try:
         q = request.values.get("q", "").strip()
         search_id = request.values.get("search_id")
         offset = max(0, int(request.values.get("offset", 0)))
         dim = int(request.values.get("dim", 0))
+        filters = json.loads(request.values.get("filters") or "{}")
 
         if not 0 <= dim < len(EMBED_DIMS):
             return jsonify(error="Invalid dimension"), 400
 
-        mark("request_params")
-
         image = None
-        if request.method == "POST":
-            if search_id is None and "image" in request.files:
-                image = Image.open(request.files["image"].stream).convert("RGB")
+        if request.method == "POST" and search_id is None and "image" in request.files:
+            image = Image.open(request.files["image"].stream).convert("RGB")
 
-        mark("image_processing")
+        mark("request_and_image")
+
+        # Every search has a search_id
+        if search_id is None:
+            if image is not None:
+                search_id = str(uuid.uuid4())
+            elif q:
+                search_id = hashlib.sha1(f"{q}|{dim}".encode()).hexdigest()
+            else:
+                return jsonify(total=0, results=[])
+
+        # One cache: search_id -> (query_vector, dim)
+        cached = get_cached_query(search_cache, search_id)
+        mark("cache_lookup")
 
         query_timings = {}
 
-        if search_id is not None:
-            cached = get_cached_query(image_cache, search_id)
-
-            if cached is None:
-                return jsonify(error="Image search expired."), 404
-
+        if cached is not None:
             query_vector, cached_dim = cached
-
             if cached_dim != dim:
                 return jsonify(error="Search dimension mismatch."), 400
-
-            mark("cache_lookup")
-
         else:
-            if not q and image is None:
-                return jsonify(total=0, results=[])
+            # Expired image search can't be rebuilt without the image or text
+            if image is None and not q:
+                return jsonify(error="Search expired."), 404
 
-            cache_key = (q, dim) if image is None else None
+            query_vector, query_timings = encode_query(q, image=image, dim=dim)
+            mark("encoding")
 
-            query_vector = (
-                get_cached_query(query_cache, cache_key)
-                if cache_key is not None
-                else None
-            )
+            cache_query(search_cache, search_id, (query_vector, dim))
+            mark("cache_write")
 
-            mark("query_cache_lookup")
-
-            if query_vector is None:
-                query_vector, query_timings = encode_query(q, image=image, dim=dim)
-                mark("encoding")
-
-                if cache_key is not None:
-                    cache_query(query_cache, cache_key, query_vector)
-                    mark("query_cache_write")
-
-            if image is not None:
-                search_id = str(uuid.uuid4())
-                cache_query(image_cache, search_id, (query_vector, dim))
-                mark("image_cache_write")
-
-        total, results, timings = search_db(
+        total, results, search_timings = search_db(
             query_vector,
             dim=dim,
             offset=offset,
             limit=PAGE,
             source="db",
-            explain=True,
+            explain=False,
+            filters=filters,
         )
-
         mark("database_search")
 
-        response = {"total": total, "results": results, "search_timings": timings, "query_timings": query_timings}
-
-        if search_id:
-            response["search_id"] = search_id
-
         timings["total"] = round((time.perf_counter() - start) * 1000, 2)
-        response["app_timings"] = timings
 
         print(
             f"[{timing_title}] "
@@ -590,7 +599,14 @@ def search():
             flush=True,
         )
 
-        return jsonify(response)
+        return jsonify({
+            "total": total,
+            "results": results,
+            "search_id": search_id,
+            "app_timings": timings,
+            "search_timings": search_timings,
+            "query_timings": query_timings,
+        })
 
     except (ValueError, TypeError) as e:
         return jsonify(error=str(e)), 400
@@ -856,7 +872,7 @@ def get_embedding_count(conn):
     if _embedding_count is None:
         with conn.cursor() as cur:
             cur.execute("""
-                SELECT COUNT(id)
+                SELECT COUNT(*)
                 FROM files
                 WHERE contrastive_embedding IS NOT NULL
             """)

@@ -2,8 +2,8 @@ import { useState, useRef } from "react";
 import { RiGalleryFill } from "react-icons/ri";
 import { FaCamera } from "react-icons/fa";
 
-export default function SearchBar({ onSearch, onOpenCamera, dim, setDim, onImageSearch }) {
-  const [text, setText] = useState("");
+export default function SearchBar({ onSearch, onOpenCamera, dim, setDim, onImageSearch, text, setText }) {
+  // const [text, setText] = useState("");
   const galleryRef = useRef(null);
 
   const handleSubmit = (e) => {

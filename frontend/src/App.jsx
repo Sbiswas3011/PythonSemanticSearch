@@ -6,6 +6,16 @@ import Lightbox from "./components/Lightbox.jsx";
 import Camera from "./components/Camera.jsx";
 
 export default function App() {
+
+  const [selected, setSelected] = useState(null);
+  const closeBox = useCallback(() => setSelected(null), []);
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [cameraError, setCameraError] = useState(null);
+  const [apiUnavailable, setApiUnavailable] = useState(false);
+  const [dim, setDim] = useState(0);
+  const cameraRef = useRef(null);
+  const [quality, setQuality] = useState("max");
+  const [text, setText] = useState("");
   const {
     query,
     results,
@@ -15,15 +25,7 @@ export default function App() {
     search,
     loadMore,
     searchImage,
-  } = useSearch();
-  const [selected, setSelected] = useState(null);
-  const closeBox = useCallback(() => setSelected(null), []);
-  const [cameraOpen, setCameraOpen] = useState(false);
-  const [cameraError, setCameraError] = useState(null);
-  const [apiUnavailable, setApiUnavailable] = useState(false);
-  const [dim, setDim] = useState(0);
-  const cameraRef = useRef(null);
-  const [quality, setQuality] = useState("original");
+  } = useSearch(setText);
 
   let status = "";
   if (error) status = "Error: " + error;
@@ -126,6 +128,8 @@ export default function App() {
             onOpenCamera={() => setCameraOpen(true)}
             dim={dim}
             setDim={setDim}
+            text={text}
+            setText={setText}
           />
 
           {cameraOpen && (

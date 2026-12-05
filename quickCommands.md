@@ -79,3 +79,5 @@ INSERT INTO files_backup_20261129
 SELECT * FROM files;
 
 cloudflared tunnel --url http://localhost:5173
+
+remember to update postgres.conf to upgarde shared buffer as needed
