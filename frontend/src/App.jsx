@@ -1,12 +1,14 @@
 import { useState, useCallback, useEffect, useRef } from "react";
 import { useSearch } from "./hooks/useSearch.js";
+import { getFilterOptions } from "./api.js";
 import SearchBar from "./components/SearchBar.jsx";
 import PhotoCard from "./components/PhotoCard.jsx";
 import Lightbox from "./components/Lightbox.jsx";
 import Camera from "./components/Camera.jsx";
+import Settings from "./components/Settings.jsx";
+
 
 export default function App() {
-
   const [selected, setSelected] = useState(null);
   const closeBox = useCallback(() => setSelected(null), []);
   const [cameraOpen, setCameraOpen] = useState(false);
@@ -16,6 +18,42 @@ export default function App() {
   const cameraRef = useRef(null);
   const [quality, setQuality] = useState("max");
   const [text, setText] = useState("");
+  const [settingsOpen, setSettingsOpen] = useState(true);
+  const [filterOptions, setFilterOptions] = useState({});
+  const [filters, setFilters] = useState({
+    limit: 24,
+    drive_id: "",
+    extension: "",
+    model: "",
+    serial_number: "",
+    status: "",
+    tracking: "",
+    date: {
+      condition: "before",
+      startDate: "",
+      endDate: "",
+      date: "",
+    },
+  });
+
+  useEffect(() => {
+  if (apiUnavailable) return;
+
+  const loadFilters = async () => {
+    try {
+      const data = await getFilterOptions();
+      setFilterOptions(data);
+    } catch (error) {
+      console.error("Failed to load filters:", error);
+    }
+  };
+
+  loadFilters();
+}, [apiUnavailable]);
+
+  // Temporary until we connect your API logging.
+  const [latestApiHit, setLatestApiHit] = useState(null);
+  const [recentSearches, setRecentSearches] = useState([]);
   const {
     query,
     results,
@@ -96,6 +134,8 @@ export default function App() {
       active = false;
       clearInterval(interval);
     };
+
+    // setApiUnavailable(false);
   }, []);
 
   return (
@@ -130,6 +170,16 @@ export default function App() {
             setDim={setDim}
             text={text}
             setText={setText}
+          />
+
+          <Settings
+            open={settingsOpen}
+            onClose={() => setSettingsOpen(false)}
+            filters={filters}
+            setFilters={setFilters}
+            filterOptions={filterOptions}
+            latestApiHit={latestApiHit}
+            recentSearches={recentSearches}
           />
 
           {cameraOpen && (

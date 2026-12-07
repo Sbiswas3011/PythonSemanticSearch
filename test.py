@@ -16,17 +16,28 @@
 # # cv2.destroyAllWindows()
 
 
+from pathlib import Path
 import numpy as np
 
-data = np.load("shards/shard_0051328.npz", allow_pickle=True)
+# SHARD_DIR = Path("shards")
+# for shard in sorted(Path(SHARD_DIR).glob("shard_*.npz")):
+#     if shard.name.endswith(".tmp.npz"):
+#         continue
 
-print(data["ids"][-1])
+#     with np.load(shard, allow_pickle=True) as p:
+#         print(
+#             shard.name,
+#             "ids:", p["ids"].dtype,
+#             "capture_keys:", p["capture_keys"].dtype,
+#             "vectors:", p["vectors"].dtype,
+#             "shape:", p["capture_keys"].shape
+#         )
 
-print("Keys:", data.files)
-
-for key in data.files:
-    arr = data[key]
-    print(f"\n{key}")
-    print("  Shape:", arr.shape)
-    print("  Dtype:", arr.dtype)
-    print("  First 5:", arr[:5])
+with np.load("embeddingsv2.npz", allow_pickle=True) as p:
+    print(
+        # shard.name,
+        "ids:", p["ids"].dtype,
+        "capture_keys:", p["capture_keys"].dtype,
+        "vectors:", p["vectors"].dtype,
+        "shape:", p["capture_keys"].shape
+    )

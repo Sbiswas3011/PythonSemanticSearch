@@ -1,4 +1,3 @@
-
 import os
 import re
 import uuid
@@ -15,7 +14,7 @@ import torch.nn.functional as F
 
 from flask import Flask, request, jsonify, redirect, abort
 from flask_cors import CORS
-from flask import send_from_directory, abort
+from flask import send_from_directory
 
 from PIL import Image
 from sentence_transformers import SentenceTransformer
@@ -25,11 +24,6 @@ import boto3
 from botocore.exceptions import ClientError
 
 from psycopg_pool import ConnectionPool
-
-
-# ============================================================
-# CONFIGURATION
-# ============================================================
 
 BASE = Path(__file__).parent
 
@@ -46,6 +40,8 @@ DIM = 768
 EMBED_DIMS = (768, 512, 256, 128)
 
 PAGE = 24
+USE_FILTERS_CACHE = True
+_filters_cache = None
 
 IMG_KWARGS = {"image": {"max_soft_tokens": 1120}}
 
@@ -57,12 +53,13 @@ AWS_REGION = os.environ.get("AWS_DEFAULT_REGION", "ap-south-1")
 
 JPEG_DIR = r"C:\Users\JAYANTA\Desktop\PythonCases\jpegs_v2"
 
-# ============================================================
-# INITIALIZATION
-# ============================================================
+FILTER_COLUMNS = {"drive_id", "extension", "model", "serial_number", "status", "tracking"}
+
+CACHE_MAX = 20
+_embedding_count = None
 
 app = Flask(__name__)
-
+app.json.sort_keys = False
 CORS(app, resources={
     r"/*": {
         "origins": [
@@ -93,14 +90,6 @@ query_cache = OrderedDict()
 image_cache = OrderedDict()
 search_cache = OrderedDict()
 
-FILTER_COLUMNS = {"drive_id", "extension", "model", "serial_number", "status", "tracking"}
-
-CACHE_MAX = 20
-_embedding_count = None
-
-# ============================================================
-# DATABASE
-# ============================================================
 pool = ConnectionPool(
     conninfo=DATABASE_URL,
     min_size=2,
@@ -114,7 +103,6 @@ pool = ConnectionPool(
 
 def get_connection():
     return pool.connection()
-
 
 def db_health(prewarm=False):
     indexes = [
@@ -176,9 +164,66 @@ def db_health(prewarm=False):
 
             return result
 
-# ============================================================
-# QUERY ENCODING
-# ============================================================
+def get_embedding_count(conn):
+    global _embedding_count
+
+    if _embedding_count is None:
+        with conn.cursor() as cur:
+            cur.execute("""
+                SELECT COUNT(*)
+                FROM files
+                WHERE contrastive_embedding IS NOT NULL
+            """)
+            _embedding_count = cur.fetchone()[0]
+
+    return _embedding_count
+
+def fetch_embedding(file_id):
+    """Fetch the current contrastive embedding and capture key."""
+
+    sql = """
+        SELECT id, capture_key, contrastive_embedding
+        FROM files
+        WHERE id = %s
+        LIMIT 1
+    """
+
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(sql, (file_id,))
+            return cur.fetchone()
+
+def update_embedding(file_id, capture_key, vector):
+    """
+    Update the selected image.
+
+    If capture_key exists, update all sibling files.
+    Otherwise update only the selected row.
+    """
+
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+
+            if capture_key:
+                cur.execute(
+                    """
+                    UPDATE files
+                    SET contrastive_embedding = %s
+                    WHERE capture_key = %s
+                    """,
+                    (vector, capture_key),
+                )
+            else:
+                cur.execute(
+                    """
+                    UPDATE files
+                    SET contrastive_embedding = %s
+                    WHERE id = %s
+                    """,
+                    (vector, file_id),
+                )
+
+        conn.commit()
 
 def parse_query(q):
     """Parse expressions such as: birds + outdoors - cage."""
@@ -283,10 +328,6 @@ def encode_query(q="", image=None, dim=0):
 
     return result, timings
 
-
-# ============================================================
-# DATABASE SEARCH
-# ============================================================
 def search_npz(query_vector, dim=0, offset=0, limit=PAGE):
     """
     Exact cosine similarity search against NPZ embeddings.
@@ -355,7 +396,7 @@ def search_npz(query_vector, dim=0, offset=0, limit=PAGE):
 
     return total, results, timings
 
-def search_db(query_vector, dim=0, offset=0, limit=PAGE, source="db", explain=False, filters=None):
+def search_db(query_vector, dim=0, offset=0, limit=PAGE, source="db", capture_key=None, explain=False, filters=None):
     """
     Search PostgreSQL or NPZ using cosine similarity.
     """
@@ -378,6 +419,59 @@ def search_db(query_vector, dim=0, offset=0, limit=PAGE, source="db", explain=Fa
         timings[name] = round((now - last) * 1000, 2)
         last = now
 
+    if capture_key is not None:
+        sql = """
+            SELECT
+                id,
+                capture_key,
+                parent_capture_key,
+                path,
+                tracking
+            FROM files
+            WHERE capture_key = %s
+            LIMIT 2
+        """
+
+        mark("sql_build")
+
+        with get_connection() as conn:
+            mark("connection")
+
+            with conn.cursor() as cur:
+                cur.execute(sql, (capture_key,))
+                mark("query_execute")
+
+                rows = cur.fetchall()
+                mark("fetch")
+
+        if len(rows) > 1:
+            raise ValueError(f"Duplicate capture_key found: {capture_key}")
+
+        results = [
+            {
+                "id": str(file_id),
+                "capture_key": row_capture_key,
+                "score": None,
+                "raw_path": path,
+                "parent_capture_key": parent_capture_key,
+                "tracking": tracking,
+            }
+            for file_id, row_capture_key, parent_capture_key, path, tracking in rows
+        ]
+
+        total = len(rows)
+        mark("format")
+
+        timings["total"] = round((time.perf_counter() - start) * 1000, 2)
+
+        print(
+            f"[{timing_title} - CAPTURE KEY] "
+            + " | ".join(f"{k}={v}ms" for k, v in timings.items()),
+            flush=True,
+        )
+
+        return total, results, timings
+
     target_dim = EMBED_DIMS[dim]
 
     if target_dim == DIM:
@@ -392,29 +486,52 @@ def search_db(query_vector, dim=0, offset=0, limit=PAGE, source="db", explain=Fa
     conditions = []
     filter_params = []
 
+    if filters is None:
+        filters = {}
+
     for key, value in filters.items():
+        if isinstance(value, list):
+            if "All" in value:
+                continue
+            if not value:
+                continue
+
+        elif value == "All" or value is None or value == "":
+            continue
+
         if key in FILTER_COLUMNS:
+
+            if key == "tracking":
+                value = [v.lower() == "true" for v in value] if isinstance(value, list) else value.lower() == "true"
+
             if isinstance(value, list):
                 conditions.append(f"{key} = ANY(%s)")
             else:
                 conditions.append(f"{key} = %s")
             filter_params.append(value)
+
         elif key == "size_min":
             conditions.append("size >= %s")
             filter_params.append(value)
+
         elif key == "size_max":
             conditions.append("size <= %s")
             filter_params.append(value)
+
         else:
             raise ValueError(f"Unknown filter: {key}")
 
     where_extra = "".join(f" AND {c}" for c in conditions)
 
+    print(where_extra, filter_params, flush=True)
+
     sql = f"""
         SELECT
             id,
             capture_key,
+            parent_capture_key,  
             path,
+            tracking,
             1 - ({expression} <=> %s::halfvec({target_dim})) AS score
         FROM files
         WHERE contrastive_embedding IS NOT NULL {where_extra}
@@ -463,8 +580,10 @@ def search_db(query_vector, dim=0, offset=0, limit=PAGE, source="db", explain=Fa
             "capture_key": capture_key,
             "score": round(float(score), 4),
             "raw_path": path,
+            "parent_capture_key": parent_capture_key,
+            "tracking": tracking
         }
-        for file_id, capture_key, path, score in rows
+        for file_id, capture_key, parent_capture_key, path, tracking, score in rows
     ]
 
     mark("format")
@@ -479,11 +598,6 @@ def search_db(query_vector, dim=0, offset=0, limit=PAGE, source="db", explain=Fa
 
     return total, results, timings
 
-
-# ============================================================
-# QUERY CACHE
-# ============================================================
-
 def cache_query(cache, key, value):
     cache[key] = value
     cache.move_to_end(key)
@@ -491,227 +605,12 @@ def cache_query(cache, key, value):
     while len(cache) > CACHE_MAX:
         cache.popitem(last=False)
 
-
 def get_cached_query(cache, key):
     if key not in cache:
         return None
 
     cache.move_to_end(key)
     return cache[key]
-
-
-# ============================================================
-# HEALTH
-# ============================================================
-
-@app.route("/health")
-def health():
-    try:
-        return jsonify(
-            status="ok",
-            # database=db_health(),
-        )
-    except Exception:
-        app.logger.exception("Health check failed")
-        return jsonify(status="error"), 503
-
-
-# ============================================================
-# SEARCH
-# ============================================================
-
-@app.route("/search", methods=["GET", "POST"])
-def search():
-    timing_title = "API SEARCH TIMING"  # edit this to change the printed label
-
-    timings = {}
-    last = time.perf_counter()
-    start = last
-
-    def mark(name):
-        nonlocal last
-        now = time.perf_counter()
-        timings[name] = round((now - last) * 1000, 2)
-        last = now 
-
-    try:
-        q = request.values.get("q", "").strip()
-        search_id = request.values.get("search_id")
-        offset = max(0, int(request.values.get("offset", 0)))
-        dim = int(request.values.get("dim", 0))
-        filters = json.loads(request.values.get("filters") or "{}")
-
-        if not 0 <= dim < len(EMBED_DIMS):
-            return jsonify(error="Invalid dimension"), 400
-
-        image = None
-        if request.method == "POST" and search_id is None and "image" in request.files:
-            image = Image.open(request.files["image"].stream).convert("RGB")
-
-        mark("request_and_image")
-
-        # Every search has a search_id
-        if search_id is None:
-            if image is not None:
-                search_id = str(uuid.uuid4())
-            elif q:
-                search_id = hashlib.sha1(f"{q}|{dim}".encode()).hexdigest()
-            else:
-                return jsonify(total=0, results=[])
-
-        # One cache: search_id -> (query_vector, dim)
-        cached = get_cached_query(search_cache, search_id)
-        mark("cache_lookup")
-
-        query_timings = {}
-
-        if cached is not None:
-            query_vector, cached_dim = cached
-            if cached_dim != dim:
-                return jsonify(error="Search dimension mismatch."), 400
-        else:
-            # Expired image search can't be rebuilt without the image or text
-            if image is None and not q:
-                return jsonify(error="Search expired."), 404
-
-            query_vector, query_timings = encode_query(q, image=image, dim=dim)
-            mark("encoding")
-
-            cache_query(search_cache, search_id, (query_vector, dim))
-            mark("cache_write")
-
-        total, results, search_timings = search_db(
-            query_vector,
-            dim=dim,
-            offset=offset,
-            limit=PAGE,
-            source="db",
-            explain=False,
-            filters=filters,
-        )
-        mark("database_search")
-
-        timings["total"] = round((time.perf_counter() - start) * 1000, 2)
-
-        print(
-            f"[{timing_title}] "
-            + " | ".join(f"{k}={v}ms" for k, v in timings.items()),
-            flush=True,
-        )
-
-        return jsonify({
-            "total": total,
-            "results": results,
-            "search_id": search_id,
-            "app_timings": timings,
-            "search_timings": search_timings,
-            "query_timings": query_timings,
-        })
-
-    except (ValueError, TypeError) as e:
-        return jsonify(error=str(e)), 400
-
-    except Exception:
-        app.logger.exception("Search failed")
-        return jsonify(error="Search failed."), 500
-
-
-# ============================================================
-# IMAGE DELIVERY
-# ============================================================
-
-@app.route("/img/<path:rid>")
-def img(rid):
-
-    if "/" in rid or "\\" in rid or not rid:
-        abort(404)
-
-    key = f"{S3_PREFIX}/{rid}.jpg"
-
-    try:
-        url = s3.generate_presigned_url(
-            "get_object",
-            Params={
-                "Bucket": S3_BUCKET,
-                "Key": key,
-            },
-            ExpiresIn=3600,
-        )
-
-        return redirect(url)
-
-    except ClientError:
-        app.logger.exception("Could not generate S3 URL")
-        abort(502)
-
-@app.route("/img/local/<path:rid>")
-def img_local(rid):
-
-    if "/" in rid or "\\" in rid or not rid:
-        abort(404)
-
-    filename = f"{rid}.jpg"
-
-    try:
-        return send_from_directory(
-            JPEG_DIR,
-            filename,
-            mimetype="image/jpeg"
-        )
-
-    except (FileNotFoundError, OSError):
-        abort(404)
-
-# ============================================================
-# CONTRASTIVE CORRECTION
-# ============================================================
-
-def fetch_embedding(file_id):
-    """Fetch the current contrastive embedding and capture key."""
-
-    sql = """
-        SELECT id, capture_key, contrastive_embedding
-        FROM files
-        WHERE id = %s
-        LIMIT 1
-    """
-
-    with get_connection() as conn:
-        with conn.cursor() as cur:
-            cur.execute(sql, (file_id,))
-            return cur.fetchone()
-
-def update_embedding(file_id, capture_key, vector):
-    """
-    Update the selected image.
-
-    If capture_key exists, update all sibling files.
-    Otherwise update only the selected row.
-    """
-
-    with get_connection() as conn:
-        with conn.cursor() as cur:
-
-            if capture_key:
-                cur.execute(
-                    """
-                    UPDATE files
-                    SET contrastive_embedding = %s
-                    WHERE capture_key = %s
-                    """,
-                    (vector, capture_key),
-                )
-            else:
-                cur.execute(
-                    """
-                    UPDATE files
-                    SET contrastive_embedding = %s
-                    WHERE id = %s
-                    """,
-                    (vector, file_id),
-                )
-
-        conn.commit()
 
 def contrastive_update(
     image_vector,
@@ -762,6 +661,228 @@ def contrastive_update(
         optimizer.step()
 
     return F.normalize(updated.detach(), dim=0).cpu().numpy()
+
+
+@app.route("/health")
+def health():
+    try:
+        return jsonify(
+            status="ok",
+            # database=db_health(),
+        )
+    except Exception:
+        app.logger.exception("Health check failed")
+        return jsonify(status="error"), 503
+
+@app.route("/filters")
+def getfilters():
+    global _filters_cache
+
+    timings = {}
+    last = time.perf_counter()
+    start = last
+
+    def mark(name):
+        nonlocal last
+        now = time.perf_counter()
+        timings[name] = round((now - last) * 1000, 2)
+        last = now
+
+    # Flag: ?use_cache=false skips the cache and refreshes it
+    use_cache = request.args.get("use_cache", str(USE_FILTERS_CACHE)).strip().lower() != "false"
+
+    try:
+        if use_cache and _filters_cache is not None:
+            mark("cache_lookup")
+            timings["total"] = round((time.perf_counter() - start) * 1000, 2)
+
+            print(
+                "[API FILTERS (CACHED)] "
+                + " | ".join(f"{k}={v}ms" for k, v in timings.items()),
+                flush=True,
+            )
+
+            return jsonify({**_filters_cache, "app_timings": timings})
+
+        with get_connection() as conn:
+            mark("connection")
+
+            with conn.cursor() as cur:
+                filters = {}
+
+                for column in FILTER_COLUMNS:
+                    cur.execute(f"""
+                        SELECT DISTINCT {column}
+                        FROM files
+                        WHERE {column} IS NOT NULL
+                        ORDER BY {column} ASC
+                    """)
+                    filters[column] = [str(row[0]) for row in cur.fetchall()]
+                    mark(column)
+
+        # Refresh the cache (also done when use_cache=false)
+        _filters_cache = filters
+
+        timings["total"] = round((time.perf_counter() - start) * 1000, 2)
+
+        print(
+            "[API FILTERS] "
+            + " | ".join(f"{k}={v}ms" for k, v in timings.items()),
+            flush=True,
+        )
+
+        return jsonify({**filters,"app_timings": timings})
+
+    except Exception:
+        app.logger.exception("Failed to fetch filters")
+        return jsonify(error="Failed to fetch filters."), 500
+
+    
+@app.route("/search", methods=["GET", "POST"])
+def search():
+    timing_title = "API SEARCH TIMING"  # edit this to change the printed label
+
+    timings = {}
+    last = time.perf_counter()
+    start = last
+
+    def mark(name):
+        nonlocal last
+        now = time.perf_counter()
+        timings[name] = round((now - last) * 1000, 2)
+        last = now 
+
+    try:
+        # q = request.values.get("q", "").strip()
+        # search_id = request.values.get("search_id")
+        # offset = max(0, int(request.values.get("offset", 0)))
+        # dim = int(request.values.get("dim", 0))
+
+        data = request.get_json(silent=True) or {}
+
+        q = data.get("q", "").strip()
+        search_id = data.get("search_id")
+        offset = max(0, int(data.get("offset", 0)))
+        dim = int(data.get("dim", 0))
+        capture_key = data.get("capture_key")
+        filters = data.get("filters", {})
+
+        if not 0 <= dim < len(EMBED_DIMS):
+            return jsonify(error="Invalid dimension"), 400
+
+        image = None
+        if request.method == "POST" and search_id is None and "image" in request.files:
+            image = Image.open(request.files["image"].stream).convert("RGB")
+
+        mark("request_and_image")
+
+        # Every search has a search_id
+        if search_id is None:
+            if image is not None:
+                search_id = str(uuid.uuid4())
+            elif q:
+                search_id = hashlib.sha1(f"{q}|{dim}".encode()).hexdigest()
+            else:
+                return jsonify(total=0, results=[])
+
+        # One cache: search_id -> (query_vector, dim)
+        cached = get_cached_query(search_cache, search_id)
+        mark("cache_lookup")
+
+        query_timings = {}
+
+        if cached is not None:
+            query_vector, cached_dim = cached
+            if cached_dim != dim:
+                return jsonify(error="Search dimension mismatch."), 400
+        else:
+            # Expired image search can't be rebuilt without the image or text
+            if image is None and not q:
+                return jsonify(error="Search expired."), 404
+
+            query_vector, query_timings = encode_query(q, image=image, dim=dim)
+            mark("encoding")
+
+            cache_query(search_cache, search_id, (query_vector, dim))
+            mark("cache_write")
+
+        total, results, search_timings = search_db(
+            query_vector,
+            dim=dim,
+            offset=offset,
+            limit=PAGE,
+            source="db",
+            capture_key=capture_key,
+            explain=False,
+            filters=filters,
+        )
+        mark("database_search")
+
+        timings["total"] = round((time.perf_counter() - start) * 1000, 2)
+
+        print(
+            f"[{timing_title}] "
+            + " | ".join(f"{k}={v}ms" for k, v in timings.items()),
+            flush=True,
+        )
+
+        return jsonify({
+            "total": total,
+            "results": results,
+            "search_id": search_id,
+            "app_timings": timings,
+            "search_timings": search_timings,
+            "query_timings": query_timings,
+        })
+
+    except (ValueError, TypeError) as e:
+        return jsonify(error=str(e)), 400
+
+    except Exception:
+        app.logger.exception("Search failed")
+        return jsonify(error="Search failed."), 500
+
+@app.route("/img/<path:rid>")
+def img(rid):
+
+    if "/" in rid or "\\" in rid or not rid:
+        abort(404)
+
+    key = f"{S3_PREFIX}/{rid}.jpg"
+
+    try:
+        url = s3.generate_presigned_url(
+            "get_object",
+            Params={
+                "Bucket": S3_BUCKET,
+                "Key": key,
+            },
+            ExpiresIn=3600,
+        )
+
+        return redirect(url)
+
+    except ClientError:
+        app.logger.exception("Could not generate S3 URL")
+        abort(502)
+
+@app.route("/img/local/<path:rid>")
+def img_local(rid):
+
+    if "/" in rid or "\\" in rid or not rid:
+        abort(404)
+
+    filename = f"{rid}.jpg"
+
+    try:
+        return send_from_directory(
+            JPEG_DIR,
+            filename,
+            mimetype="image/jpeg"
+        )
+
+    except (FileNotFoundError, OSError):
+        abort(404)
 
 @app.route("/correct", methods=["POST"])
 def correct_image():
@@ -862,23 +983,6 @@ def correct_image():
         app.logger.exception("Correction failed")
         return jsonify(error="Correction failed."), 500
 
-
-# ============================================================
-# STARTUP
-# ============================================================
-def get_embedding_count(conn):
-    global _embedding_count
-
-    if _embedding_count is None:
-        with conn.cursor() as cur:
-            cur.execute("""
-                SELECT COUNT(*)
-                FROM files
-                WHERE contrastive_embedding IS NOT NULL
-            """)
-            _embedding_count = cur.fetchone()[0]
-
-    return _embedding_count
 
 if __name__ == "__main__":
 

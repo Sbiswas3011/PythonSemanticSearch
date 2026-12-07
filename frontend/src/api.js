@@ -59,3 +59,13 @@ export async function searchPhotosById(searchId, offset) {
 
   return response.json();
 }
+
+export async function getFilterOptions() {
+  const res = await fetch(apiUrl("/filters"));
+
+  if (!res.ok) {
+    throw new Error("Failed to load filters (" + res.status + ")");
+  }
+
+  return res.json();
+}

@@ -1,8 +1,9 @@
 import { useState, useRef } from "react";
 import { RiGalleryFill } from "react-icons/ri";
 import { FaCamera } from "react-icons/fa";
+import { FaGear } from "react-icons/fa6";
 
-export default function SearchBar({ onSearch, onOpenCamera, dim, setDim, onImageSearch, text, setText }) {
+export default function SearchBar({ onSearch, onOpenCamera, dim, setDim, onImageSearch, onOpenSettings, text, setText }) {
   // const [text, setText] = useState("");
   const galleryRef = useRef(null);
 
@@ -25,6 +26,17 @@ export default function SearchBar({ onSearch, onOpenCamera, dim, setDim, onImage
   return (
     <header>
       <form className="searchbar" onSubmit={handleSubmit}>
+
+        <button
+          className="settings-button"
+          type="button"
+          onClick={onOpenSettings}
+          aria-label="Settings"
+          title="Settings"
+        >
+          <FaGear />
+        </button>
+
         <input
           value={text}
           onChange={(e) => setText(e.target.value)}

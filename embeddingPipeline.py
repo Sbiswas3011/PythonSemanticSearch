@@ -835,9 +835,10 @@ def merge_shards_v2(shard_dir=SHARD_DIR,vecs_file=VECS_FILE,database_url=DATABAS
     ids, capture_keys, vecs = [], [], []
 
     if vecs_file.is_file():
-        with np.load(vecs_file, allow_pickle=False) as p:
+        with np.load(vecs_file, allow_pickle=True) as p:
             old_ids = p["ids"].copy()
-            old_capture_keys = p["capture_keys"].copy()
+            # old_capture_keys = p["capture_keys"].copy()
+            old_capture_keys = np.asarray([str(k) if k is not None else "" for k in p["capture_keys"]],dtype="<U36")
             old_vecs = p["vectors"].copy()
 
         if old_vecs.shape != (len(old_ids), dim):
@@ -857,9 +858,10 @@ def merge_shards_v2(shard_dir=SHARD_DIR,vecs_file=VECS_FILE,database_url=DATABAS
 
     # 3. Load new shards
     for shard in shards:
-        with np.load(shard, allow_pickle=False) as p:
+        with np.load(shard, allow_pickle=True) as p:
             s_ids = p["ids"].copy()
-            s_capture_keys = p["capture_keys"].copy()
+            # s_capture_keys = p["capture_keys"].copy()
+            s_capture_keys = np.asarray([str(k) if k is not None else "" for k in p["capture_keys"]],dtype="<U36")
             s_vecs = p["vectors"].copy()
 
         if s_vecs.shape != (len(s_ids), dim):
@@ -885,6 +887,7 @@ def merge_shards_v2(shard_dir=SHARD_DIR,vecs_file=VECS_FILE,database_url=DATABAS
 
     all_ids = np.concatenate(ids)
     all_capture_keys = np.concatenate(capture_keys)
+    all_capture_keys = all_capture_keys.astype("<U36")
     all_vecs = np.concatenate(vecs)
 
     # 4. Deduplicate by ID, keeping the LAST occurrence
@@ -1402,6 +1405,7 @@ def upload_jpegs_to_s3(jpeg_dir=JPEG_DIR,bucket=BUCKET,prefix=PREFIX,region="ap-
                 local_size,
                 "skipped_existing",
                 None,
+                int(path.stem)
             ))
             continue
 
@@ -1419,10 +1423,11 @@ def upload_jpegs_to_s3(jpeg_dir=JPEG_DIR,bucket=BUCKET,prefix=PREFIX,region="ap-
             file_size,
             status,
             error,
+            file_id,
             uploaded_at,
             updated_at
         )
-        VALUES (%s, %s, %s, %s, %s, %s,
+        VALUES (%s, %s, %s, %s, %s, %s, %s,
                 CASE WHEN %s = 'uploaded' THEN NOW() ELSE NULL END,
                 NOW())
         ON CONFLICT (object_key)
@@ -1432,6 +1437,7 @@ def upload_jpegs_to_s3(jpeg_dir=JPEG_DIR,bucket=BUCKET,prefix=PREFIX,region="ap-
             file_size = EXCLUDED.file_size,
             status = EXCLUDED.status,
             error = EXCLUDED.error,
+            file_id = EXCLUDED.file_id,
             uploaded_at = CASE
                 WHEN EXCLUDED.status = 'uploaded' THEN NOW()
                 ELSE s3_upload_audit.uploaded_at
@@ -1478,9 +1484,7 @@ def upload_jpegs_to_s3(jpeg_dir=JPEG_DIR,bucket=BUCKET,prefix=PREFIX,region="ap-
             with ThreadPoolExecutor(max_workers=workers) as executor:
 
                 futures = {
-                    executor.submit(upload_one, path, key): (
-                        path, key, size
-                    )
+                    executor.submit(upload_one, path, key): (path, key, size)
                     for path, key, size in tasks
                 }
 
@@ -1509,6 +1513,7 @@ def upload_jpegs_to_s3(jpeg_dir=JPEG_DIR,bucket=BUCKET,prefix=PREFIX,region="ap-
                         size,
                         status,
                         error,
+                        int(path.stem)
                     ))
 
                     completed = uploaded + len(failed)
@@ -1766,8 +1771,8 @@ STEPS = {
     "scan": scan_path,
     "store": store_scan,
     "extract": extract_images,
-    "gen": generate_embeddings,
     "reconcile": reconcile_parent_child,
+    "gen": generate_embeddings,
     "test": test_search,
     "upload": upload_jpegs_to_s3,
     "audit": audit_extraction,
