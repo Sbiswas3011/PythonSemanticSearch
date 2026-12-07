@@ -1,12 +1,22 @@
 const API_BASE = import.meta.env.VITE_API_BASE;
 
-export const apiUrl = path => `${API_BASE}${path}`;
-export const imgUrl = id => apiUrl("/img/" + encodeURIComponent(id));
+export const apiUrl = (path) => `${API_BASE}${path}`;
+export const imgUrl = (id) => apiUrl("/img/" + encodeURIComponent(id));
 
-export async function searchPhotos(q, offset, dim = 0) {
-  const res = await fetch(
-    apiUrl("/search?q=" + encodeURIComponent(q) + "&offset=" + offset + "&dim=" + dim)
-  );
+export async function searchPhotos(q, offset, dim = 0, filters = null) {
+  const res = await fetch(apiUrl("/search"), {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      q,
+      offset,
+      dim,
+      filters: filters ?? {},
+    }),
+  });
+
   if (!res.ok) throw new Error("Search failed (" + res.status + ")");
   return res.json();
 }
@@ -15,27 +25,24 @@ export async function correctEmbedding(payload) {
   const res = await fetch(apiUrl("/correct"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload)
+    body: JSON.stringify(payload),
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || "Correction failed");
   return data;
 }
 
-export async function searchPhotosByImage(file, offset = 0, dim = 0) {
+export async function searchPhotosByImage(file, offset = 0, dim = 0, filters = null) {
+
   const formData = new FormData();
   formData.append("image", file);
   formData.append("offset", offset);
-  // formData.append("size", size);
-  // formData.append("dim", dim);
+  formData.append("dim", dim);
+  formData.append("filters", JSON.stringify(filters ?? {}));
 
-  const params = new URLSearchParams({
-    dim: String(dim),
-  });
-
-  const response = await fetch(`${API_BASE}/search?${params}`, {
+  const response = await fetch(apiUrl("/search"), {
     method: "POST",
-    body: formData
+    body: formData,
   });
 
   if (!response.ok) {
@@ -45,7 +52,7 @@ export async function searchPhotosByImage(file, offset = 0, dim = 0) {
   return response.json();
 }
 
-export async function searchPhotosById(searchId, offset) {
+export async function searchPhotosById(searchId, offset, filters = null) {
   const params = new URLSearchParams({
     search_id: searchId,
     offset: String(offset),
@@ -68,4 +75,19 @@ export async function getFilterOptions() {
   }
 
   return res.json();
+}
+
+export async function checkApiConnection() {
+  try {
+    const response = await fetch(apiUrl("/health"), {
+      method: "GET",
+      mode: "cors",
+      signal: AbortSignal.timeout(1000),
+    });
+
+    return response.ok;
+  } catch (error) {
+    console.error("API connection failed:", error);
+    return false;
+  }
 }

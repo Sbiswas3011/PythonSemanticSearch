@@ -499,7 +499,46 @@ def search_db(query_vector, dim=0, offset=0, limit=PAGE, source="db", capture_ke
         elif value == "All" or value is None or value == "":
             continue
 
-        if key in FILTER_COLUMNS:
+        if key == "capture_datetime":
+
+            condition = value.get("condition")
+
+            if condition == "any":
+                continue
+
+            elif condition == "before":
+                conditions.append(
+                    "capture_datetime < (%s::date AT TIME ZONE 'UTC')"
+                )
+                filter_params.append(value.get("date"))
+
+            elif condition == "after":
+                conditions.append(
+                    "capture_datetime >= ((%s::date + 1) AT TIME ZONE 'UTC')"
+                )
+                filter_params.append(value.get("date"))
+
+            elif condition == "on":
+                conditions.append("""
+                    capture_datetime >= (%s::date AT TIME ZONE 'UTC')
+                    AND capture_datetime < ((%s::date + 1) AT TIME ZONE 'UTC')
+                """)
+                filter_params.extend([value.get("date"),value.get("date")])
+
+            elif condition == "between":
+                conditions.append("""
+                    capture_datetime >= (%s::date AT TIME ZONE 'UTC')
+                    AND capture_datetime < ((%s::date + 1) AT TIME ZONE 'UTC')
+                """)
+                filter_params.extend([
+                    value.get("startDate"),
+                    value.get("endDate")
+                ])
+
+            else:
+                raise ValueError(f"Unknown date condition: {condition}")
+
+        elif key in FILTER_COLUMNS:
 
             if key == "tracking":
                 value = [v.lower() == "true" for v in value] if isinstance(value, list) else value.lower() == "true"
@@ -758,7 +797,12 @@ def search():
         # offset = max(0, int(request.values.get("offset", 0)))
         # dim = int(request.values.get("dim", 0))
 
-        data = request.get_json(silent=True) or {}
+        # data = request.get_json(silent=True) or {}
+
+        if request.is_json:
+            data = request.get_json(silent=True) or {}
+        else:
+            data = request.form
 
         q = data.get("q", "").strip()
         search_id = data.get("search_id")
@@ -766,6 +810,10 @@ def search():
         dim = int(data.get("dim", 0))
         capture_key = data.get("capture_key")
         filters = data.get("filters", {})
+
+        if isinstance(filters, str):
+            filters = json.loads(filters)
+            print(f"[API SEARCH] Filters: {filters}")
 
         if not 0 <= dim < len(EMBED_DIMS):
             return jsonify(error="Invalid dimension"), 400
@@ -806,11 +854,13 @@ def search():
             cache_query(search_cache, search_id, (query_vector, dim))
             mark("cache_write")
 
+        limit = int(filters.pop("limit", PAGE))
+
         total, results, search_timings = search_db(
             query_vector,
             dim=dim,
             offset=offset,
-            limit=PAGE,
+            limit=limit,
             source="db",
             capture_key=capture_key,
             explain=False,

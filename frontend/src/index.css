@@ -693,18 +693,159 @@ button:disabled {
   color: var(--muted);
 }
 
-/* Small screens: stack fields */
-@media (max-width: 600px) {
-  .settings-fields,
-  .settings-date-inputs {
-    grid-template-columns: 1fr;
-  }
-}
-
 input[type="date"]::-webkit-calendar-picker-indicator {
   filter: invert(1);
 }
 
+.searchable-select {
+  position: relative;
+  min-width: 0;
+}
+
+.searchable-select-heading {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.searchable-select-heading > span {
+  flex-shrink: 0;
+}
+
+.searchable-select-control {
+  display: flex;
+  align-items: center;
+  border: 1px solid #444;
+  border-radius: 8px;
+  background: #202328;
+  padding: 6px;
+  cursor: text;
+}
+
+.selected-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.selected-option {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  background: #343a40;
+  padding: 2px 6px;
+  border: 1px solid #444;
+  border-radius: 4px;
+  font-size: 14px;
+  line-height: 1.2;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.selected-option:hover {
+  background: #ff7777;
+  border-color: #ff7777;
+}
+
+.selected-option button {
+  border: none;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+  padding: 0;
+}
+
+.searchable-select input {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: inherit;
+  padding: 8px;
+}
+
+.searchable-select-heading {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.searchable-select-arrow {
+  margin-left: auto;
+  flex-shrink: 0;
+  transition: transform 0.2s;
+  cursor: pointer;
+}
+
+.searchable-select-arrow.open {
+  transform: rotate(180deg);
+}
+
+.searchable-select-dropdown {
+  position: absolute;
+  top: calc(100% + 5px);
+  left: 0;
+  right: 0;
+  z-index: 20;
+  max-height: 220px;
+  overflow-y: auto;
+  background: #25292e;
+  border: 1px solid #444;
+  border-radius: 8px;
+  box-shadow: 0 8px 20px #0005;
+}
+
+.searchable-select-dropdown button {
+  display: block;
+  width: 100%;
+  padding: 10px;
+  text-align: left;
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.searchable-select-dropdown button:hover {
+  background: #383e45;
+}
+
+.searchable-select-dropdown mark {
+  background: #d5a642;
+  color: #171717;
+  border-radius: 2px;
+}
+
+.searchable-select-empty {
+  padding: 12px;
+  color: #999;
+  font-size: 13px;
+}
+
+
+/* Remove number input arrows */
+
+.settings-field input[type="number"]::-webkit-inner-spin-button,
+.settings-field input[type="number"]::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.settings-field input[type="number"] {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
 
 /* Mobile */
 
@@ -758,5 +899,10 @@ input[type="date"]::-webkit-calendar-picker-indicator {
   .searchbar .gallery-button svg {
     width: 22px;
     height: 22px;
+  }
+
+  .settings-fields,
+  .settings-date-inputs {
+    grid-template-columns: 1fr;
   }
 }

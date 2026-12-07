@@ -1,12 +1,11 @@
 import { useState, useCallback, useEffect, useRef } from "react";
 import { useSearch } from "./hooks/useSearch.js";
-import { getFilterOptions } from "./api.js";
+import { getFilterOptions, checkApiConnection } from "./api.js";
 import SearchBar from "./components/SearchBar.jsx";
 import PhotoCard from "./components/PhotoCard.jsx";
 import Lightbox from "./components/Lightbox.jsx";
 import Camera from "./components/Camera.jsx";
 import Settings from "./components/Settings.jsx";
-
 
 export default function App() {
   const [selected, setSelected] = useState(null);
@@ -22,14 +21,14 @@ export default function App() {
   const [filterOptions, setFilterOptions] = useState({});
   const [filters, setFilters] = useState({
     limit: 24,
-    drive_id: "",
-    extension: "",
-    model: "",
-    serial_number: "",
-    status: "",
-    tracking: "",
-    date: {
-      condition: "before",
+    drive_id: [],
+    extension: [],
+    model: [],
+    serial_number: [],
+    status: [],
+    tracking: [],
+    capture_datetime: {
+      condition: "any",
       startDate: "",
       endDate: "",
       date: "",
@@ -37,19 +36,19 @@ export default function App() {
   });
 
   useEffect(() => {
-  if (apiUnavailable) return;
+    if (apiUnavailable) return;
 
-  const loadFilters = async () => {
-    try {
-      const data = await getFilterOptions();
-      setFilterOptions(data);
-    } catch (error) {
-      console.error("Failed to load filters:", error);
-    }
-  };
+    const loadFilters = async () => {
+      try {
+        const data = await getFilterOptions();
+        setFilterOptions(data);
+      } catch (error) {
+        console.error("Failed to load filters:", error);
+      }
+    };
 
-  loadFilters();
-}, [apiUnavailable]);
+    loadFilters();
+  }, [apiUnavailable]);
 
   // Temporary until we connect your API logging.
   const [latestApiHit, setLatestApiHit] = useState(null);
@@ -66,8 +65,10 @@ export default function App() {
   } = useSearch(setText);
 
   let status = "";
-  if (error) status = "Error: " + error;
-  else if (loading && results.length === 0) status = "Searching...";
+  if (error) 
+    status = "Error: " + error;
+  else if (loading && results.length === 0) 
+    status = "Searching...";
   else if (query)
     status = `Showing ${results.length} of ${total} for "${query}"`;
 
@@ -75,27 +76,8 @@ export default function App() {
     setCameraOpen(false);
   }, []);
 
-  async function checkApiConnection() {
-    try {
-      const response = await fetch(`${import.meta.env.VITE_API_BASE}/health`, {
-        method: "GET",
-        mode: "cors",
-        signal: AbortSignal.timeout(1000),
-      });
-
-      return response.ok;
-    } catch (error) {
-      console.error("API connection failed:", error);
-      return false;
-    }
-  }
-
   useEffect(() => {
     if (cameraOpen) {
-      // cameraRef.current?.scrollIntoView({
-      //   behavior: "smooth",
-      //   block: "start",
-      // });
       window.scrollTo({ top: 0, behavior: "smooth" });
 
       document.body.style.overflow = "hidden";
@@ -122,7 +104,10 @@ export default function App() {
       const connected = await checkApiConnection();
 
       if (active) {
-        setApiUnavailable(!connected);
+        setApiUnavailable((prev) => {
+          const next = !connected;
+          return prev === next ? prev : next;
+        });
       }
     };
 
@@ -138,6 +123,12 @@ export default function App() {
     // setApiUnavailable(false);
   }, []);
 
+  // console.log(filters.model);
+  // console.log(filters.extension);
+  // console.log(filters.drive_id);
+  // console.log(filters.serial_number);
+  // console.log(filters.status);
+  // console.log(filters.tracking);
   return (
     <>
       {apiUnavailable ? (
@@ -170,6 +161,7 @@ export default function App() {
             setDim={setDim}
             text={text}
             setText={setText}
+            filters={filters}
           />
 
           <Settings
@@ -204,7 +196,7 @@ export default function App() {
           </div>
 
           {results.length < total && (
-            <button id="more" onClick={() => loadMore(dim)} disabled={loading}>
+            <button id="more" onClick={() => loadMore(dim, filters)} disabled={loading}>
               Load more
             </button>
           )}

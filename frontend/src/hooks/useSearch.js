@@ -19,7 +19,7 @@ export function useSearch(setText) {
     );
   }, []);
 
-  const run = useCallback(async (q, offset, dim = 0, image = null, searchId = null, saveHistory = true) => {
+  const run = useCallback(async (q, offset, dim = 0, image = null, searchId = null, saveHistory = true, filters = null) => {
     const id = ++requestId.current;
     setLoading(true);
     setError(null);
@@ -28,11 +28,11 @@ export function useSearch(setText) {
       let data;
 
       if (searchId) {
-        data = await searchPhotosById(searchId, offset);
+        data = await searchPhotosById(searchId, offset, filters);
       } else if (image) {
-        data = await searchPhotosByImage(image, offset, dim);
+        data = await searchPhotosByImage(image, offset, dim, filters);
       } else {
-        data = await searchPhotos(q, offset, dim);
+        data = await searchPhotos(q, offset, dim, filters);
       }
 
       if (id !== requestId.current) return;
@@ -92,20 +92,20 @@ export function useSearch(setText) {
   }, [run]);
 
   const search = useCallback(
-    (text, dim) => {
+    (text, dim, filters) => {
       const q = text.trim();
       if (!q) return;
       setQuery(q);
       setResults([]);
       setTotal(0);
       window.scrollTo(0, 0);
-      run(q, 0, dim, null, null);
+      run(q, 0, dim, null, null, true, filters);
     },
     [run],
   );
 
   const searchImage = useCallback(
-    (file, dim) => {
+    (file, dim, filters) => {
       if (!file) return;
 
       imageRef.current = file;
@@ -114,16 +114,16 @@ export function useSearch(setText) {
       setResults([]);
       setTotal(0);
       window.scrollTo(0, 0);
-      run("", 0, dim, file, null);
+      run("", 0, dim, file, null, true, filters);
     },
     [run],
   );
 
-  const loadMore = useCallback((dim) => {
+  const loadMore = useCallback((dim, filters) => {
     if (loading || results.length >= total) return;
     // run(query, results.length, imageRef.current);
     console.log("searchId in loadMore:", searchId);
-    run(query, results.length, dim, null, searchId);
+    run(query, results.length, dim, null, searchId, false, filters);
   }, [loading, results.length, total, query, searchId, run]);
 
   return {

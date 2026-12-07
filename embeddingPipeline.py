@@ -116,7 +116,6 @@ def _get_capture_key(image_uid, model, serial, timestamp):
 
     return uuid.uuid5(uuid.NAMESPACE_URL, key)
 
-
 def store_scan(source, database_url=DATABASE_URL):
 
     # TODO: handle the case of repeated scan by getting paths from db and populating a dictionary to avoid reprocessing them
@@ -320,6 +319,42 @@ def reconcile_parent_child(database_url=DATABASE_URL):
             print(f"Records reconciled: {updated_count:,}")
 
     print("Parent-child reconciliation complete.")
+
+def populate_capture_datetime(database_url=DATABASE_URL):
+
+    with psycopg.connect(database_url) as conn:
+        with conn.cursor() as cur:
+
+            cur.execute("SET LOCAL TIME ZONE 'UTC'")
+
+            cur.execute("""
+                UPDATE files
+                SET capture_datetime =
+                    CASE
+                        WHEN subsec_datetime_original IS NOT NULL
+                             AND subsec_datetime_original <> ''
+                        THEN (
+                            replace(
+                                substring(subsec_datetime_original FROM 1 FOR 10),
+                                ':',
+                                '-'
+                            ) || substring(subsec_datetime_original FROM 11)
+                        )::timestamptz
+
+                        WHEN mtime_ns IS NOT NULL
+                        THEN to_timestamp(mtime_ns / 1000000000.0)
+
+                        ELSE NULL
+                    END
+                WHERE capture_datetime IS NULL
+            """)
+
+            datetime_updated = cur.rowcount
+
+            print(f"Capture datetimes populated: {datetime_updated:,}")
+
+    print("Capture datetime population complete.")
+
 
 
 # DB FETCH BLOCK
@@ -1772,6 +1807,7 @@ STEPS = {
     "store": store_scan,
     "extract": extract_images,
     "reconcile": reconcile_parent_child,
+    "set_time": populate_capture_datetime,
     "gen": generate_embeddings,
     "test": test_search,
     "upload": upload_jpegs_to_s3,
