@@ -1,6 +1,10 @@
 import { useState, useCallback, useEffect, useRef } from "react";
 import { useSearch } from "./hooks/useSearch.js";
-import { getFilterOptions, getRecentSearches, checkApiConnection } from "./api.js";
+import {
+  getFilterOptions,
+  getRecentSearches,
+  checkApiConnection,
+} from "./api.js";
 import SearchBar from "./components/SearchBar.jsx";
 import PhotoCard from "./components/PhotoCard.jsx";
 import Lightbox from "./components/Lightbox.jsx";
@@ -17,7 +21,7 @@ export default function App() {
   const cameraRef = useRef(null);
   const [quality, setQuality] = useState("max");
   const [text, setText] = useState("");
-  const [settingsOpen, setSettingsOpen] = useState(true);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [filterOptions, setFilterOptions] = useState({});
   const [filters, setFilters] = useState({
     limit: 24,
@@ -37,33 +41,30 @@ export default function App() {
 
   const [recentSearches, setRecentSearches] = useState([]);
   useEffect(() => {
-  if (apiUnavailable) return;
+    if (apiUnavailable) return;
 
-  const loadInitialData = async () => {
-    const [filtersResult, recentResult] = await Promise.allSettled([
-      getFilterOptions(),
-      getRecentSearches(3),
-    ]);
+    const loadInitialData = async () => {
+      const [filtersResult, recentResult] = await Promise.allSettled([
+        getFilterOptions(),
+        getRecentSearches(3),
+      ]);
 
-    if (filtersResult.status === "fulfilled") {
-      setFilterOptions(filtersResult.value);
-    } else {
-      console.error("Failed to load filters:", filtersResult.reason);
-    }
+      if (filtersResult.status === "fulfilled") {
+        setFilterOptions(filtersResult.value);
+      } else {
+        console.error("Failed to load filters:", filtersResult.reason);
+      }
 
-    if (recentResult.status === "fulfilled") {
-      setRecentSearches(recentResult.value);
-    } else {
-      console.error("Failed to load recent searches:", recentResult.reason);
-    }
-  };
+      if (recentResult.status === "fulfilled") {
+        setRecentSearches(recentResult.value);
+      } else {
+        console.error("Failed to load recent searches:", recentResult.reason);
+      }
+    };
 
-  loadInitialData();
-}, [apiUnavailable]);
+    loadInitialData();
+  }, [apiUnavailable]);
 
-  // Temporary until we connect your API logging.
-  const [latestApiHit, setLatestApiHit] = useState(null);
-  // const [recentSearches, setRecentSearches] = useState([]);
   const {
     query,
     results,
@@ -76,10 +77,8 @@ export default function App() {
   } = useSearch(setText);
 
   let status = "";
-  if (error) 
-    status = "Error: " + error;
-  else if (loading && results.length === 0) 
-    status = "Searching...";
+  if (error) status = "Error: " + error;
+  else if (loading && results.length === 0) status = "Searching...";
   else if (query)
     status = `Showing ${results.length} of ${total} for "${query}"`;
 
@@ -90,16 +89,14 @@ export default function App() {
   useEffect(() => {
     if (cameraOpen) {
       window.scrollTo({ top: 0, behavior: "smooth" });
-
-      document.body.style.overflow = "hidden";
-    } else {
-      document.body.style.overflow = "";
     }
+
+    document.body.style.overflow = cameraOpen || settingsOpen ? "hidden" : "";
 
     return () => {
       document.body.style.overflow = "";
     };
-  }, [cameraOpen]);
+  }, [cameraOpen, settingsOpen]);
 
   useEffect(() => {
     if (cameraError) {
@@ -124,7 +121,7 @@ export default function App() {
 
     check();
 
-    const interval = setInterval(check, 2000);
+    const interval = setInterval(check, 5000);
 
     return () => {
       active = false;
@@ -134,6 +131,19 @@ export default function App() {
     // setApiUnavailable(false);
   }, []);
 
+  const EMBED_DIMS = [768, 512, 256, 128]; // must match the backend's EMBED_DIMS order
+
+  const handleRerun = (item, itemFilters) => {
+    const dimIndex = Math.max(0, EMBED_DIMS.indexOf(item.dimension));
+    setDim(dimIndex);
+    setText(item.query || "");
+
+    if (!item.query) return; // image searches have no text, see below
+
+    search(item.query, dimIndex, itemFilters, setRecentSearches);
+  };
+
+  console.log(settingsOpen);
   // console.log(filters.model);
   // console.log(filters.extension);
   // console.log(filters.drive_id);
@@ -147,7 +157,7 @@ export default function App() {
           <p>Unable to connect to the API.</p>
           <p>
             Your browser may need you to approve the server certificate before
-            using this app.
+            using this app. Or the API server may be down.
           </p>
 
           <a
@@ -155,7 +165,7 @@ export default function App() {
             target="_blank"
             rel="noreferrer"
           >
-            Open API and approve certificate
+            Open API and approve certificate if the API is up.
           </a>
 
           <p>
@@ -173,19 +183,21 @@ export default function App() {
             text={text}
             setText={setText}
             filters={filters}
-            setLatestApiHit={setLatestApiHit}
             setRecentSearches={setRecentSearches}
+            onOpenSettings={() => setSettingsOpen((prev) => !prev)}
           />
 
-          <Settings
-            open={settingsOpen}
-            onClose={() => setSettingsOpen(false)}
-            filters={filters}
-            setFilters={setFilters}
-            filterOptions={filterOptions}
-            latestApiHit={latestApiHit}
-            recentSearches={recentSearches}
-          />
+          {settingsOpen && (
+            <Settings
+              // open={settingsOpen}
+              onClose={() => setSettingsOpen(false)}
+              filters={filters}
+              setFilters={setFilters}
+              filterOptions={filterOptions}
+              recentSearches={recentSearches}
+              onRerun={handleRerun}
+            />
+          )}
 
           {cameraOpen && (
             <div ref={cameraRef}>
@@ -197,7 +209,6 @@ export default function App() {
                 quality={quality}
                 setQuality={setQuality}
                 filters={filters}
-                setLatestApiHit={setLatestApiHit}
                 setRecentSearches={setRecentSearches}
               />
             </div>
@@ -212,7 +223,11 @@ export default function App() {
           </div>
 
           {results.length < total && (
-            <button id="more" onClick={() => loadMore(dim, filters, setLatestApiHit, setRecentSearches)} disabled={loading}>
+            <button
+              id="more"
+              onClick={() => loadMore(dim, filters, setRecentSearches)}
+              disabled={loading}
+            >
               Load more
             </button>
           )}

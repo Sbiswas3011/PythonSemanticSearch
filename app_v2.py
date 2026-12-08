@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 import os
 import re
 import uuid
@@ -68,7 +69,7 @@ CORS(app, resources={
             "https://sbiswas3011.github.io",
             "http://localhost:5173",
             "http://192.168.29.220:5173",
-            "https://followed-imposed-cabinet-pending.trycloudflare.com"
+            "https://initiatives-command-deals-spaces.trycloudflare.com"
         ]
     }
 })
@@ -688,23 +689,43 @@ def contrastive_update(image_vector, wrong_text_vector, correct_text_vector, mar
     return F.normalize(updated.detach(), dim=0).cpu().numpy()
 
 def log_hit(status, q, filters, timings, search_type, first_image_id=None, confidence=None, summary=None, dim=0):
+    log_id = uuid.uuid4()
+    created_at = datetime.now(timezone.utc)
+    summary = summary or {}
+
     try:
         with get_connection() as conn:
             conn.execute(
                 """
                 INSERT INTO search_logs
                     (id, endpoint, method, type, status, query, filters, timings,
-                     first_image_id, confidence, response, dimension)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                     first_image_id, confidence, response, dimension, created_at)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """,
                 (
-                    uuid.uuid4(), "/search", request.method, search_type, status, q,
+                    log_id, "/search", request.method, search_type, status, q,
                     Json(filters), Json(timings), first_image_id, confidence,
-                    Json(summary or {}), dim,
+                    Json(summary), dim, created_at,
                 ),
             )
     except Exception:
         app.logger.exception("Failed to write search log")
+
+    return {
+        "id": str(log_id),
+        "dimension": dim,
+        "endpoint": "/search",
+        "method": request.method,
+        "type": search_type,
+        "status": status,
+        "query": q,
+        "filters": filters,
+        "timings": timings,
+        "first_image_id": first_image_id,
+        "confidence": confidence,
+        "response": summary,
+        "created_at": created_at.isoformat(),
+    }
 
 def fetch_logs(limit):
     with get_connection() as conn:
@@ -817,6 +838,7 @@ def search():
     last = time.perf_counter()
     start = last
     has_search_id = True
+    log = {}
 
     def mark(name):
         nonlocal last
@@ -901,7 +923,7 @@ def search():
 
         if capture_key is None:
             search_type = "search_id" if has_search_id else "Image" if image is not None else "Text"
-            log_hit(
+            log =log_hit(
                 200, q, filters_for_log,
                 {**timings, "search": search_timings, "query": query_timings},
                 search_type,
@@ -921,9 +943,8 @@ def search():
             "total": total,
             "results": results,
             "search_id": search_id,
-            "app_timings": timings,
-            "search_timings": search_timings,
-            "query_timings": query_timings,
+            "log": log,
+
         })
 
     except (ValueError, TypeError) as e:

@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import { FiActivity, FiClock, FiChevronDown } from "react-icons/fi";
 import { imgUrl } from "../api.js";
-import Lightbox from "./Lightbox.jsx";
+import Lightbox, { PLACEHOLDER } from "./Lightbox.jsx";
 
 const DEFAULT_DATE = {
   condition: "any",
@@ -183,8 +183,9 @@ export default function Settings({
   filters,
   setFilters,
   filterOptions = {},
-  latestApiHit,
   recentSearches = [],
+  onRerun,
+  onClose,
 }) {
   // const [showJson, setShowJson] = useState(false);
   const [lightbox, setLightbox] = useState(null); // { photo, query }
@@ -221,6 +222,19 @@ export default function Settings({
       onChange={(value) => updateFilter(key, value)}
     />
   );
+
+  const runAction = (item) => {
+    const nextFilters = item.filters || {};
+    setFilters(nextFilters); // updates the settings UI
+    onRerun?.(item, nextFilters); // runs the search with the values directly
+    onClose?.(); // closes settings
+  };
+
+  const handleItemClick = (item) => {
+    if (selectedId === item.id)
+      runAction(item); // click the selected item again
+    else setSelectedId(item.id);
+  };
 
   return (
     <div className="settings-page">
@@ -355,66 +369,65 @@ export default function Settings({
                   </div>
 
                   <div className="recent-search-body">
-                    {item.first_image_id && (
-                      <img
-                        className="recent-search-thumb"
-                        src={imgUrl(item.first_image_id)}
-                        alt=""
-                        loading="lazy"
-                        title="Click to enlarge"
-                        onClick={() =>
-                          setLightbox({
-                            photo: { id: item.first_image_id },
-                            query: item.query,
-                          })
-                        }
-                      />
-                    )}
+                    <img
+                      className="recent-search-thumb"
+                      src={
+                        item.first_image_id
+                          ? imgUrl(item.first_image_id)
+                          : PLACEHOLDER
+                      }
+                      alt={item.first_image_id ? "" : "Image not available"}
+                      loading="lazy"
+                      title={
+                        item.first_image_id
+                          ? "Click to enlarge"
+                          : "Image not available"
+                      }
+                      onClick={() =>
+                        setLightbox({
+                          photo: { id: item.first_image_id },
+                          query: item.query,
+                        })
+                      }
+                      onError={(e) => {
+                        e.currentTarget.onerror = null; // prevents a loop if the placeholder itself fails
+                        e.currentTarget.src = PLACEHOLDER;
+                      }}
+                    />
                     <div
                       className={`recent-search-details ${
                         selectedLog?.id === item.id ? "selected" : ""
                       }`}
                       role="button"
                       tabIndex={0}
-                      onClick={() => setSelectedId(item.id)}
-                      onKeyDown={(e) =>
-                        e.key === "Enter" && setSelectedId(item.id)
-                      }
+                      onClick={() => handleItemClick(item)}
                     >
-                      <div className="recent-search-details">
-                        {item.type !== "image" && item.query && (
-                          <div className="recent-search-query">
-                            {item.query}
-                          </div>
-                        )}
+                      {item.type !== "Image" && item.query && (
+                        <div className="recent-search-query">{item.query}</div>
+                      )}
 
-                        {item.confidence != null && (
-                          <div className="recent-search-confidence">
-                            Confidence {(item.confidence * 100).toFixed(1)}%
-                          </div>
-                        )}
+                      {item.confidence != null && (
+                        <div className="recent-search-confidence">
+                          Confidence {(item.confidence * 100).toFixed(1)}%
+                        </div>
+                      )}
 
-                        {item.dimension != null && (
-                          <div className="recent-search-confidence">
-                            Dimension: {item.dimension}D
-                          </div>
-                        )}
+                      {item.dimension != null && (
+                        <div className="recent-search-confidence">
+                          Dimension: {item.dimension}D
+                        </div>
+                      )}
 
-                        <p className="recent-search-filters">
-                          {activeFilters.length
-                            ? activeFilters
-                                .map(
-                                  ([key, value]) =>
-                                    `${key}: ${
-                                      typeof value === "object"
-                                        ? JSON.stringify(value)
-                                        : value
-                                    }`,
-                                )
-                                .join(" · ")
-                            : "No filters"}
-                        </p>
-                      </div>
+                      <p className="recent-search-filters">
+                        {activeFilters.length
+                          ? activeFilters
+                              .map(
+                                ([key, value]) =>
+                                  `${key}: ${typeof value === "object" ? JSON.stringify(value) : value}`,
+                              )
+                              .join(" · ")
+                          : "No filters"}
+                      </p>
                     </div>
                   </div>
                 </div>

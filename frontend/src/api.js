@@ -52,13 +52,15 @@ export async function searchPhotosByImage(file, offset = 0, dim = 0, filters = n
   return response.json();
 }
 
-export async function searchPhotosById(searchId, offset, filters = null) {
-  const params = new URLSearchParams({
-    search_id: searchId,
-    offset: String(offset),
-  });
+export async function searchPhotosById(searchId, offset) {
+  const formData = new FormData();
+  formData.append("search_id", searchId);
+  formData.append("offset", String(offset));
 
-  const response = await fetch(`${API_BASE}/search?${params}`);
+  const response = await fetch(`${API_BASE}/search`, {
+    method: "POST",
+    body: formData,
+  });
 
   if (!response.ok) {
     throw new Error("Image search expired or failed");

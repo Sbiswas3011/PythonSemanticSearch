@@ -8,7 +8,6 @@ export default function Camera({
   quality,
   setQuality,
   filters,
-  setLatestApiHit,
   setRecentSearches,
 }) {
   const videoRef = useRef(null);
@@ -191,7 +190,7 @@ export default function Camera({
   };
 
   const submitImage = () => {
-    onImageSearch(preview.file, dim, filters, setLatestApiHit, setRecentSearches);
+    onImageSearch(preview.file, dim, filters, setRecentSearches);
     URL.revokeObjectURL(preview.url);
     onClose();
   };

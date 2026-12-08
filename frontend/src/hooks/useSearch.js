@@ -24,7 +24,6 @@ export function useSearch(setText) {
       searchId = null,
       saveHistory = true,
       filters = null,
-      setLatestApiHit = null,
       setRecentSearches = null,
     ) => {
       const id = ++requestId.current;
@@ -50,30 +49,12 @@ export function useSearch(setText) {
 
         if (id !== requestId.current) return;
 
-        if (setLatestApiHit) {
-          const { results, ...rest } = data;
-          setLatestApiHit({
-            status: 200,
-            method: "POST",
-            endpoint,
-            timestamp: Date.now(),
-            timings: {
-              ...rest.timings,
-              total: Math.round(performance.now() - t0),
-            },
-            response: rest,
-          });
-        }
-
-        // Only record fresh searches, not "load more" pages or back-button replays.
         if (setRecentSearches && offset === 0 && saveHistory) {
-          const timestamp = Date.now();
-          setRecentSearches((prev) =>
-            [
-              { id: timestamp, query: image ? "" : q, filters, timestamp },
-              ...prev,
-            ].slice(0, 10),
-          );
+          if (data.log) {
+            setRecentSearches((prev) => [data.log, ...prev].slice(0, 3));
+          } else {
+            setError("Search log missing from response");
+          }
         }
 
         setTotal(data.total);
@@ -132,30 +113,20 @@ export function useSearch(setText) {
   }, [run]);
 
   const search = useCallback(
-    (text, dim, filters, setLatestApiHit, setRecentSearches) => {
+    (text, dim, filters, setRecentSearches) => {
       const q = text.trim();
       if (!q) return;
       setQuery(q);
       setResults([]);
       setTotal(0);
       window.scrollTo(0, 0);
-      run(
-        q,
-        0,
-        dim,
-        null,
-        null,
-        true,
-        filters,
-        setLatestApiHit,
-        setRecentSearches,
-      );
+      run(q, 0, dim, null, null, true, filters, setRecentSearches);
     },
     [run],
   );
 
   const searchImage = useCallback(
-    (file, dim, filters, setLatestApiHit, setRecentSearches) => {
+    (file, dim, filters, setRecentSearches) => {
       if (!file) return;
 
       imageRef.current = file;
@@ -164,23 +135,13 @@ export function useSearch(setText) {
       setResults([]);
       setTotal(0);
       window.scrollTo(0, 0);
-      run(
-        "",
-        0,
-        dim,
-        file,
-        null,
-        true,
-        filters,
-        setLatestApiHit,
-        setRecentSearches,
-      );
+      run("", 0, dim, file, null, true, filters, setRecentSearches);
     },
     [run],
   );
 
   const loadMore = useCallback(
-    (dim, filters, setLatestApiHit, setRecentSearches) => {
+    (dim, filters, setRecentSearches) => {
       if (loading || results.length >= total) return;
       // run(query, results.length, imageRef.current);
       console.log("searchId in loadMore:", searchId);
@@ -192,7 +153,6 @@ export function useSearch(setText) {
         searchId,
         false,
         filters,
-        setLatestApiHit,
         setRecentSearches,
       );
     },

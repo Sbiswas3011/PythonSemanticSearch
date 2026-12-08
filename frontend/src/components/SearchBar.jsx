@@ -3,13 +3,13 @@ import { RiGalleryFill } from "react-icons/ri";
 import { FaCamera } from "react-icons/fa";
 import { FaGear } from "react-icons/fa6";
 
-export default function SearchBar({ onSearch, onOpenCamera, dim, setDim, onImageSearch, onOpenSettings, text, setText, filters, setLatestApiHit, setRecentSearches }) {
+export default function SearchBar({ onSearch, onOpenCamera, dim, setDim, onImageSearch, onOpenSettings, text, setText, filters, setRecentSearches }) {
   // const [text, setText] = useState("");
   const galleryRef = useRef(null);
 
   const handleSubmit = (e) => {
     e.preventDefault();
-    onSearch(text, dim, filters, setLatestApiHit, setRecentSearches);
+    onSearch(text, dim, filters, setRecentSearches);
   };
 
   const handleGallerySelect = (e) => {
@@ -17,7 +17,7 @@ export default function SearchBar({ onSearch, onOpenCamera, dim, setDim, onImage
 
     if (!file) return;
 
-    onImageSearch(file, dim, filters, setLatestApiHit, setRecentSearches);
+    onImageSearch(file, dim, filters, setRecentSearches);
 
     // Allows selecting the same image again.
     e.target.value = "";
