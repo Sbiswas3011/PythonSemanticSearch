@@ -77,6 +77,16 @@ export async function getFilterOptions() {
   return res.json();
 }
 
+export async function getRecentSearches(limit = 3) {
+  const res = await fetch(apiUrl("/search-logs/recent?limit=" + limit));
+
+  if (!res.ok) {
+    throw new Error("Failed to load recent searches (" + res.status + ")");
+  }
+
+  return res.json();
+}
+
 export async function checkApiConnection() {
   try {
     const response = await fetch(apiUrl("/health"), {

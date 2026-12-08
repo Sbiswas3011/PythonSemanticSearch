@@ -567,22 +567,20 @@ button:disabled {
 
 .reset-button,
 .apply-button {
-  padding: 9px 18px;
-  font: inherit;
-  border-radius: 6px;
+  height: 42px;
+  padding: 0 18px;
+  font-size: 15px;
+  color: white;
+  background: #3b82f6; /* same blue as the global button */
+  border: 0;
+  border-radius: 8px;
   cursor: pointer;
+  white-space: nowrap;
 }
 
-.reset-button {
-  color: var(--text);
-  background: transparent;
-  border: 1px solid var(--border);
-}
-
-.apply-button {
-  color: var(--accent-text);
-  background: var(--accent);
-  border: 1px solid var(--accent);
+.reset-button:hover,
+.apply-button:hover {
+  background: #2563eb;
 }
 
 /* Latest API hit */
@@ -688,6 +686,69 @@ button:disabled {
   overflow-wrap: anywhere;
 }
 
+.recent-search-top {
+  /* keep your existing rules */
+  margin-bottom: 8px;
+}
+
+.recent-search-body {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+}
+
+.recent-search-thumb-link {
+  flex-shrink: 0;
+}
+
+.recent-search-thumb {
+  display: block;
+  width: 120px;
+  height: 120px;
+  object-fit: cover;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  cursor: zoom-in;
+}
+
+.recent-search-details {
+  flex: 1;
+  min-width: 0;
+}
+
+.recent-search-query {
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+
+.recent-search-confidence {
+  margin-top: 2px;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.recent-search-filters {
+  margin: 8px 0 0;
+}
+
+.recent-search-details {
+  cursor: pointer;
+  padding: 6px 8px;
+  border-radius: 6px;
+  /* border: 1px solid transparent; */
+  /* border-radius: 6px; */
+}
+
+.recent-search-details:hover {
+  background: var(--bg);
+}
+
+.recent-search-details.selected {
+  border-color: var(--accent);
+  background: var(--bg);
+}
+
 .settings-empty {
   margin: 0;
   color: var(--muted);
@@ -704,8 +765,8 @@ input[type="date"]::-webkit-calendar-picker-indicator {
 
 .searchable-select-heading {
   display: flex;
+  flex-direction: column;
   align-items: flex-start;
-  flex-wrap: wrap;
   gap: 6px;
   margin-bottom: 6px;
 }
@@ -722,6 +783,7 @@ input[type="date"]::-webkit-calendar-picker-indicator {
   background: #202328;
   padding: 6px;
   cursor: text;
+  margin-top: auto;
 }
 
 .selected-options {
@@ -773,16 +835,11 @@ input[type="date"]::-webkit-calendar-picker-indicator {
   padding: 8px;
 }
 
-.searchable-select-heading {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 6px;
-  margin-bottom: 6px;
-}
-
 .searchable-select-arrow {
   margin-left: auto;
+  width: 18px;
+  height: 18px;
+  margin-left: 8px;  
   flex-shrink: 0;
   transition: transform 0.2s;
   cursor: pointer;
@@ -904,5 +961,14 @@ input[type="date"]::-webkit-calendar-picker-indicator {
   .settings-fields,
   .settings-date-inputs {
     grid-template-columns: 1fr;
+  }
+
+  .recent-search-body {
+    flex-direction: column;
+  }
+
+  .recent-search-thumb {
+    width: 100%;
+    height: 180px;
   }
 }

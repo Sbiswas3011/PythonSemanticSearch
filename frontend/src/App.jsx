@@ -1,6 +1,6 @@
 import { useState, useCallback, useEffect, useRef } from "react";
 import { useSearch } from "./hooks/useSearch.js";
-import { getFilterOptions, checkApiConnection } from "./api.js";
+import { getFilterOptions, getRecentSearches, checkApiConnection } from "./api.js";
 import SearchBar from "./components/SearchBar.jsx";
 import PhotoCard from "./components/PhotoCard.jsx";
 import Lightbox from "./components/Lightbox.jsx";
@@ -35,24 +35,35 @@ export default function App() {
     },
   });
 
+  const [recentSearches, setRecentSearches] = useState([]);
   useEffect(() => {
-    if (apiUnavailable) return;
+  if (apiUnavailable) return;
 
-    const loadFilters = async () => {
-      try {
-        const data = await getFilterOptions();
-        setFilterOptions(data);
-      } catch (error) {
-        console.error("Failed to load filters:", error);
-      }
-    };
+  const loadInitialData = async () => {
+    const [filtersResult, recentResult] = await Promise.allSettled([
+      getFilterOptions(),
+      getRecentSearches(3),
+    ]);
 
-    loadFilters();
-  }, [apiUnavailable]);
+    if (filtersResult.status === "fulfilled") {
+      setFilterOptions(filtersResult.value);
+    } else {
+      console.error("Failed to load filters:", filtersResult.reason);
+    }
+
+    if (recentResult.status === "fulfilled") {
+      setRecentSearches(recentResult.value);
+    } else {
+      console.error("Failed to load recent searches:", recentResult.reason);
+    }
+  };
+
+  loadInitialData();
+}, [apiUnavailable]);
 
   // Temporary until we connect your API logging.
   const [latestApiHit, setLatestApiHit] = useState(null);
-  const [recentSearches, setRecentSearches] = useState([]);
+  // const [recentSearches, setRecentSearches] = useState([]);
   const {
     query,
     results,
@@ -162,6 +173,8 @@ export default function App() {
             text={text}
             setText={setText}
             filters={filters}
+            setLatestApiHit={setLatestApiHit}
+            setRecentSearches={setRecentSearches}
           />
 
           <Settings
@@ -183,6 +196,9 @@ export default function App() {
                 dim={dim}
                 quality={quality}
                 setQuality={setQuality}
+                filters={filters}
+                setLatestApiHit={setLatestApiHit}
+                setRecentSearches={setRecentSearches}
               />
             </div>
           )}
@@ -196,7 +212,7 @@ export default function App() {
           </div>
 
           {results.length < total && (
-            <button id="more" onClick={() => loadMore(dim, filters)} disabled={loading}>
+            <button id="more" onClick={() => loadMore(dim, filters, setLatestApiHit, setRecentSearches)} disabled={loading}>
               Load more
             </button>
           )}

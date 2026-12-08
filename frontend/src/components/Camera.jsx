@@ -7,6 +7,9 @@ export default function Camera({
   dim,
   quality,
   setQuality,
+  filters,
+  setLatestApiHit,
+  setRecentSearches,
 }) {
   const videoRef = useRef(null);
   const streamRef = useRef(null);
@@ -164,21 +167,6 @@ export default function Camera({
 
     canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
 
-    // canvas.toBlob(
-    //   (blob) => {
-    //     if (blob) {
-    //       const file = new File([blob], "capture.jpg", {
-    //         type: "image/jpeg",
-    //       });
-
-    //       onImageSearch(file, dim);
-    //       onClose();
-    //     }
-    //   },
-    //   "image/jpeg",
-    //   qualitySettings[quality],
-    // );
-
     canvas.toBlob(
       (blob) => {
         if (!blob) return;
@@ -203,7 +191,7 @@ export default function Camera({
   };
 
   const submitImage = () => {
-    onImageSearch(preview.file, dim);
+    onImageSearch(preview.file, dim, filters, setLatestApiHit, setRecentSearches);
     URL.revokeObjectURL(preview.url);
     onClose();
   };

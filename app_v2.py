@@ -24,6 +24,8 @@ import boto3
 from botocore.exceptions import ClientError
 
 from psycopg_pool import ConnectionPool
+from psycopg.types.json import Json
+from psycopg.rows import dict_row
 
 BASE = Path(__file__).parent
 
@@ -55,7 +57,7 @@ JPEG_DIR = r"C:\Users\JAYANTA\Desktop\PythonCases\jpegs_v2"
 
 FILTER_COLUMNS = {"drive_id", "extension", "model", "serial_number", "status", "tracking"}
 
-CACHE_MAX = 20
+CACHE_MAX = 100
 _embedding_count = None
 
 app = Flask(__name__)
@@ -549,20 +551,12 @@ def search_db(query_vector, dim=0, offset=0, limit=PAGE, source="db", capture_ke
                 conditions.append(f"{key} = %s")
             filter_params.append(value)
 
-        elif key == "size_min":
-            conditions.append("size >= %s")
-            filter_params.append(value)
-
-        elif key == "size_max":
-            conditions.append("size <= %s")
-            filter_params.append(value)
-
         else:
             raise ValueError(f"Unknown filter: {key}")
 
     where_extra = "".join(f" AND {c}" for c in conditions)
 
-    print(where_extra, filter_params, flush=True)
+    # print(where_extra, filter_params, flush=True)
 
     sql = f"""
         SELECT
@@ -651,15 +645,7 @@ def get_cached_query(cache, key):
     cache.move_to_end(key)
     return cache[key]
 
-def contrastive_update(
-    image_vector,
-    wrong_text_vector,
-    correct_text_vector,
-    margin=0.15,
-    preserve_weight=2.0,
-    lr=0.01,
-    steps=100,
-):
+def contrastive_update(image_vector, wrong_text_vector, correct_text_vector, margin=0.15, preserve_weight=2.0, lr=0.01, steps=100):
     """Optimize one image embedding."""
 
     original = F.normalize(
@@ -701,6 +687,38 @@ def contrastive_update(
 
     return F.normalize(updated.detach(), dim=0).cpu().numpy()
 
+def log_hit(status, q, filters, timings, search_type, first_image_id=None, confidence=None, summary=None, dim=0):
+    try:
+        with get_connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO search_logs
+                    (id, endpoint, method, type, status, query, filters, timings,
+                     first_image_id, confidence, response, dimension)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                """,
+                (
+                    uuid.uuid4(), "/search", request.method, search_type, status, q,
+                    Json(filters), Json(timings), first_image_id, confidence,
+                    Json(summary or {}), dim,
+                ),
+            )
+    except Exception:
+        app.logger.exception("Failed to write search log")
+
+def fetch_logs(limit):
+    with get_connection() as conn:
+        cur = conn.execute(
+            "SELECT id::text, dimension, endpoint, method, type, status, query, filters, timings, "
+            "first_image_id, confidence, response, created_at "
+            "FROM search_logs ORDER BY created_at DESC LIMIT %s",
+            (limit,),
+        )
+        cols = [c.name for c in cur.description]
+        return [
+            {**dict(zip(cols, row)), "created_at": row[cols.index("created_at")].isoformat()}
+            for row in cur.fetchall()
+        ]
 
 @app.route("/health")
 def health():
@@ -776,6 +794,20 @@ def getfilters():
         app.logger.exception("Failed to fetch filters")
         return jsonify(error="Failed to fetch filters."), 500
 
+@app.get("/search-logs/latest")
+def latest_log():
+    rows = fetch_logs(1)
+    return jsonify(rows[0] if rows else None)
+
+@app.get("/search-logs/recent")
+def recent_logs():
+    try:
+        limit = int(request.args.get("limit", 10))
+    except ValueError:
+        return jsonify(error="limit must be a number"), 400
+
+    limit = max(1, min(limit, 100))
+    return jsonify(fetch_logs(limit))
     
 @app.route("/search", methods=["GET", "POST"])
 def search():
@@ -784,6 +816,7 @@ def search():
     timings = {}
     last = time.perf_counter()
     start = last
+    has_search_id = True
 
     def mark(name):
         nonlocal last
@@ -792,12 +825,6 @@ def search():
         last = now 
 
     try:
-        # q = request.values.get("q", "").strip()
-        # search_id = request.values.get("search_id")
-        # offset = max(0, int(request.values.get("offset", 0)))
-        # dim = int(request.values.get("dim", 0))
-
-        # data = request.get_json(silent=True) or {}
 
         if request.is_json:
             data = request.get_json(silent=True) or {}
@@ -826,6 +853,7 @@ def search():
 
         # Every search has a search_id
         if search_id is None:
+            has_search_id = False
             if image is not None:
                 search_id = str(uuid.uuid4())
             elif q:
@@ -854,6 +882,7 @@ def search():
             cache_query(search_cache, search_id, (query_vector, dim))
             mark("cache_write")
 
+        filters_for_log = dict(filters)
         limit = int(filters.pop("limit", PAGE))
 
         total, results, search_timings = search_db(
@@ -870,6 +899,18 @@ def search():
 
         timings["total"] = round((time.perf_counter() - start) * 1000, 2)
 
+        if capture_key is None:
+            search_type = "search_id" if has_search_id else "Image" if image is not None else "Text"
+            log_hit(
+                200, q, filters_for_log,
+                {**timings, "search": search_timings, "query": query_timings},
+                search_type,
+                results[0].get("id") if results else None,
+                results[0].get("score") if results else None,
+                {"session_search_id": search_id},
+                EMBED_DIMS[dim],
+            )
+        
         print(
             f"[{timing_title}] "
             + " | ".join(f"{k}={v}ms" for k, v in timings.items()),
@@ -886,10 +927,12 @@ def search():
         })
 
     except (ValueError, TypeError) as e:
+        log_hit(400, locals().get("q", ""), {}, timings, search_type, None, None, {"error": str(e)})
         return jsonify(error=str(e)), 400
 
     except Exception:
         app.logger.exception("Search failed")
+        log_hit(500, locals().get("q", ""), {}, timings, search_type, None, None, {"error": "Search failed."})
         return jsonify(error="Search failed."), 500
 
 @app.route("/img/<path:rid>")
