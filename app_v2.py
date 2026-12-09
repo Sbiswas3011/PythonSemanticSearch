@@ -727,13 +727,13 @@ def log_hit(status, q, filters, timings, search_type, first_image_id=None, confi
         "created_at": created_at.isoformat(),
     }
 
-def fetch_logs(limit):
+def fetch_logs(limit, offset=0):
     with get_connection() as conn:
         cur = conn.execute(
             "SELECT id::text, dimension, endpoint, method, type, status, query, filters, timings, "
             "first_image_id, confidence, response, created_at "
-            "FROM search_logs ORDER BY created_at DESC LIMIT %s",
-            (limit,),
+            "FROM search_logs ORDER BY created_at DESC LIMIT %s OFFSET %s",
+            (limit, offset),
         )
         cols = [c.name for c in cur.description]
         return [
@@ -824,11 +824,12 @@ def latest_log():
 def recent_logs():
     try:
         limit = int(request.args.get("limit", 10))
+        offset = int(request.args.get("offset", 0))
     except ValueError:
-        return jsonify(error="limit must be a number"), 400
+        return jsonify(error="limit and offset must be numbers"), 400
 
     limit = max(1, min(limit, 100))
-    return jsonify(fetch_logs(limit))
+    return jsonify(fetch_logs(limit, offset))
     
 @app.route("/search", methods=["GET", "POST"])
 def search():

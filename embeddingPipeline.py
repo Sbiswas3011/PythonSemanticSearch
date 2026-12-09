@@ -168,7 +168,7 @@ def store_scan(source, database_url=DATABASE_URL):
             derivedfrom_instanceid = EXCLUDED.derivedfrom_instanceid,
             capture_key = COALESCE(EXCLUDED.capture_key, files.capture_key),
             tracking = EXCLUDED.tracking,
-            status = 'present',
+            status = 'Present',
             last_seen = NOW()
     """
 
@@ -1783,8 +1783,6 @@ def audit_extraction(database_url=DATABASE_URL, fetch=FETCH, out=OUT, results=RE
 # CLI BLOCK
 def do_nothing(*args, **kwargs):
     print("Doing nothing. Use --all or specify a step to run.")
-
-
 
 def _parse_bool(value):
     if isinstance(value, bool):
